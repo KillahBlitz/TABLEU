@@ -1,14 +1,15 @@
+import { workspaceFilter } from '../middlewares/workspaceMiddleware.js';
 import Epic from '../models/Epic.js';
 import Story from '../models/Story.js';
 
 export const getEpics = async (req, res) => {
   try {
-    const epics = await Epic.find().sort({ createdAt: -1 }).populate('createdBy', 'name email avatarColor');
+    const epics = await Epic.find(workspaceFilter(req)).sort({ createdAt: -1 }).populate('createdBy', 'name email avatarColor');
     
     const epicsWithSummary = await Promise.all(
       epics.map(async (epic) => {
-        const totalStories = await Story.countDocuments({ epicId: epic._id });
-        const completedStories = await Story.countDocuments({ epicId: epic._id, status: 'ready_qa' });
+        const totalStories = await Story.countDocuments({ ...workspaceFilter(req), epicId: epic._id });
+        const completedStories = await Story.countDocuments({ ...workspaceFilter(req), epicId: epic._id, status: 'ready_qa' });
         return {
           ...epic.toObject(),
           totalStories,
@@ -32,6 +33,7 @@ export const createEpic = async (req, res) => {
     }
 
     const epic = await Epic.create({
+      ...workspaceFilter(req),
       title,
       description,
       color: color || '#00E5FF',
@@ -49,7 +51,7 @@ export const createEpic = async (req, res) => {
 
 export const updateEpic = async (req, res) => {
   try {
-    const epic = await Epic.findById(req.params.id);
+    const epic = await Epic.findOne(workspaceFilter(req, { _id: req.params.id }));
     if (!epic) {
       return res.status(404).json({ message: 'Epic not found' });
     }
@@ -72,13 +74,13 @@ export const updateEpic = async (req, res) => {
 
 export const deleteEpic = async (req, res) => {
   try {
-    const epic = await Epic.findById(req.params.id);
+    const epic = await Epic.findOne(workspaceFilter(req, { _id: req.params.id }));
     if (!epic) {
       return res.status(404).json({ message: 'Epic not found' });
     }
 
-    await Story.updateMany({ epicId: epic._id }, { epicId: null });
-    await Epic.findByIdAndDelete(req.params.id);
+    await Story.updateMany({ ...workspaceFilter(req), epicId: epic._id }, { epicId: null });
+    await Epic.findOneAndDelete(workspaceFilter(req, { _id: req.params.id }));
 
     return res.json({ message: 'Epic deleted successfully' });
   } catch (error) {

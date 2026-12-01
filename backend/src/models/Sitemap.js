@@ -45,10 +45,10 @@ const edgeSchema = new mongoose.Schema(
 
 const sitemapSchema = new mongoose.Schema(
   {
+    workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Workspace', required: true, index: true },
     key: {
       type: String,
-      default: 'main',
-      unique: true
+      default: 'main'
     },
     nodes: [nodeSchema],
     edges: [edgeSchema],
@@ -67,6 +67,8 @@ const sitemapSchema = new mongoose.Schema(
     timestamps: true
   }
 );
+
+sitemapSchema.index({ workspaceId: 1, key: 1 }, { unique: true });
 
 const Sitemap = mongoose.model('Sitemap', sitemapSchema);
 

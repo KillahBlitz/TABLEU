@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 
 const epicSchema = new mongoose.Schema(
   {
+    workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Workspace', required: true, index: true },
     title: {
       type: String,
       required: true,

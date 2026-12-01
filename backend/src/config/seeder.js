@@ -48,23 +48,9 @@ export const seedInitialAdmins = async () => {
     {
       name: 'Jacobo Monroy',
       email: 'jacobo.monroy@tableu.io',
-      role: 'admin',
+      role: 'superAdmin',
       jobRole: 'TECHLEAD',
       avatarColor: '#00E5FF'
-    },
-    {
-      name: 'Christopher Figueroa',
-      email: 'christopher.figueroa@tableu.io',
-      role: 'admin',
-      jobRole: 'TECHLEAD',
-      avatarColor: '#00FFCC'
-    },
-    {
-      name: 'Lizbeth Loza',
-      email: 'lizbeth.loza@tableu.io',
-      role: 'admin',
-      jobRole: 'PMO',
-      avatarColor: '#FF007F'
     }
   ];
 
@@ -73,6 +59,10 @@ export const seedInitialAdmins = async () => {
 
   for (const admin of initialAdmins) {
     const existing = await User.findOne({ email: admin.email });
+    if (existing && existing.role !== 'superAdmin') {
+      existing.role = 'superAdmin';
+      await existing.save();
+    }
     if (!existing) {
       if (process.env.NODE_ENV === 'production' && defaultPassword.length < 12) {
         const error = new Error('DEFAULT_ADMIN_PASSWORD requiere al menos 12 caracteres para crear administradores.');

@@ -1,3 +1,4 @@
+import { PrivateImage } from '../common/PrivateImage';
 import React, { useState, useRef, useEffect } from 'react';
 import {
   Trash2,
@@ -303,19 +304,10 @@ export const SitemapNode = ({
               onClick={() => { if (!isConnectingMode) onImageClick && onImageClick(node); }}
             >
               {imageUrl && !imgError ? (
-                <img
+                <PrivateImage
                   src={imageUrl}
                   alt={node.title || 'Pantalla'}
                   className="sitemap-screen-img"
-                  onError={(e) => {
-                    if (!e.target.dataset.fallback) {
-                      e.target.dataset.fallback = '1';
-                      const filename = imageUrl.split('/').pop();
-                      e.target.src = `/api/uploads/${filename}`;
-                    } else {
-                      setImgError(true);
-                    }
-                  }}
                 />
               ) : imgError ? (
                 <div className="sitemap-screen-error">

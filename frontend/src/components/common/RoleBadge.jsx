@@ -2,14 +2,14 @@ import React from 'react';
 import { ShieldCheck, Code, UserCheck, Briefcase, Cpu, CheckSquare } from 'lucide-react';
 
 export const RoleBadge = ({ role }) => {
-  const isAdmin = role === 'admin';
+  const isAdmin = role === 'admin' || role === 'superAdmin';
 
   return (
     <span className={`role-badge ${isAdmin ? 'admin' : 'developer'}`}>
       {isAdmin ? (
         <>
           <ShieldCheck size={12} />
-          Admin
+          {role === 'superAdmin' ? 'Super Admin' : 'Admin'}
         </>
       ) : (
         <>

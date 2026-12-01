@@ -1,3 +1,4 @@
+import { usePrivateImage } from '../common/PrivateImage';
 import React, { useEffect } from 'react';
 import { X, Image as ImageIcon, Download } from 'lucide-react';
 
@@ -20,9 +21,8 @@ export const SitemapLightbox = ({ node, onClose }) => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onClose]);
 
+  const { url: imageUrl } = usePrivateImage(buildImageUrl(node?.imageUrl));
   if (!node) return null;
-
-  const imageUrl = buildImageUrl(node.imageUrl);
 
   return (
     <div className="sitemap-lightbox-modal" onClick={onClose}>
@@ -51,11 +51,11 @@ export const SitemapLightbox = ({ node, onClose }) => {
       </div>
 
       <div className="sitemap-lightbox-content" onClick={(e) => e.stopPropagation()}>
-        <img
+        {imageUrl && <img
           src={imageUrl}
           alt={node.title || 'Sitemap Screen'}
           className="sitemap-lightbox-img"
-        />
+        />}
       </div>
     </div>
   );

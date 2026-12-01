@@ -1,3 +1,4 @@
+import { useWorkspace } from '../../context/WorkspaceContext';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { SitemapCanvas } from './SitemapCanvas';
@@ -5,15 +6,15 @@ import { SitemapToolbar } from './SitemapToolbar';
 import { SitemapLightbox } from './SitemapLightbox';
 import { SitemapLibraryDrawer } from './SitemapLibraryDrawer';
 import {
-  getSitemap,
-  updateSitemap,
-  uploadSitemapImage,
-  clearSitemap as apiClearSitemap
+  getSitemap as loadSitemap,
+  updateSitemap as saveSitemap,
+  uploadSitemapImage as uploadImage,
+  clearSitemap as clearAreaSitemap
 } from '../../services/sitemapService';
 import {
   connectSitemapSocket,
   getSitemapSocket,
-  emitOp,
+  emitOp as emitWorkspaceOp,
   disconnectSitemapSocket
 } from '../../services/sitemapSocket';
 import { UploadCloud, CheckCircle2 } from 'lucide-react';
@@ -21,6 +22,13 @@ import '../../styles/sitemap.css';
 
 export const SitemapView = () => {
   const { user, isAdmin } = useAuth();
+  const { activeWorkspace } = useWorkspace();
+  const workspaceId = activeWorkspace._id;
+  const getSitemap = () => loadSitemap(workspaceId);
+  const updateSitemap = data => saveSitemap(data, workspaceId);
+  const uploadSitemapImage = file => uploadImage(file, workspaceId);
+  const apiClearSitemap = () => clearAreaSitemap(workspaceId);
+  const emitOp = (event, data) => emitWorkspaceOp(event, data, workspaceId);
 
   const [nodes, setNodes] = useState([]);
   const [edges, setEdges] = useState([]);
@@ -41,6 +49,7 @@ export const SitemapView = () => {
   const zoomRef = useRef(1);
   const lastCursorEmitRef = useRef(0);
   const saveTimeoutRef = useRef(null);
+  const mountedRef = useRef(true);
   const nodesRef = useRef([]);
   const edgesRef = useRef([]);
   const libraryRef = useRef([]);
@@ -53,7 +62,7 @@ export const SitemapView = () => {
   useEffect(() => { libraryRef.current = library; }, [library]);
 
   const triggerAutoSave = useCallback(() => {
-    if (!isAdmin) return;
+    if (!isAdmin || !mountedRef.current) return;
     if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
     saveTimeoutRef.current = setTimeout(async () => {
       try {
@@ -71,6 +80,7 @@ export const SitemapView = () => {
 
   useEffect(() => {
     let alive = true;
+    mountedRef.current = true;
     const socket = connectSitemapSocket();
 
     const handleConnect = () => {
@@ -178,6 +188,8 @@ export const SitemapView = () => {
 
     return () => {
       alive = false;
+      mountedRef.current = false;
+      clearTimeout(saveTimeoutRef.current);
       socket.off('connect', handleConnect);
       socket.off('sitemap:node:upsert', handleNodeUpsert);
       socket.off('sitemap:node:delete', handleNodeDelete);
@@ -194,6 +206,7 @@ export const SitemapView = () => {
   }, []);
 
   useEffect(() => {
+    if (!isAdmin) return;
     if (isInitialMount.current) { isInitialMount.current = false; return; }
     const timeout = setTimeout(() => {
       emitOp('sitemap:viewport', { ...pan, zoom });
@@ -229,6 +242,7 @@ export const SitemapView = () => {
     try {
       setPasteToast('Subiendo imagen...');
       const response = await uploadSitemapImage(file);
+      if (!mountedRef.current) return;
       const uploaded = response.file || response.files?.[0];
 
       if (!uploaded?.url) {
@@ -337,6 +351,7 @@ export const SitemapView = () => {
       return item;
     }));
 
+    if (!mountedRef.current) return;
     uploaded.forEach((item) => {
       const clean = { ...item, file: undefined };
       setLibrary((prev) => [clean, ...prev.filter((l) => l.id !== clean.id)]);

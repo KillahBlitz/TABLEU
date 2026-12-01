@@ -1,14 +1,15 @@
+import { workspaceFilter } from '../middlewares/workspaceMiddleware.js';
 import Sprint from '../models/Sprint.js';
 import Story from '../models/Story.js';
 
 export const getSprints = async (req, res) => {
   try {
-    const sprints = await Sprint.find().sort({ createdAt: -1 }).populate('createdBy', 'name email avatarColor');
+    const sprints = await Sprint.find(workspaceFilter(req)).sort({ createdAt: -1 }).populate('createdBy', 'name email avatarColor');
 
     const sprintsWithCounts = await Promise.all(
       sprints.map(async (sprint) => {
-        const totalStories = await Story.countDocuments({ sprintId: sprint._id });
-        const completedStories = await Story.countDocuments({ sprintId: sprint._id, status: 'ready_qa' });
+        const totalStories = await Story.countDocuments({ ...workspaceFilter(req), sprintId: sprint._id });
+        const completedStories = await Story.countDocuments({ ...workspaceFilter(req), sprintId: sprint._id, status: 'ready_qa' });
         return {
           ...sprint.toObject(),
           totalStories,
@@ -32,6 +33,7 @@ export const createSprint = async (req, res) => {
     }
 
     const sprint = await Sprint.create({
+      ...workspaceFilter(req),
       name,
       goal: goal || '',
       startDate,
@@ -48,7 +50,7 @@ export const createSprint = async (req, res) => {
 
 export const updateSprint = async (req, res) => {
   try {
-    const sprint = await Sprint.findById(req.params.id);
+    const sprint = await Sprint.findOne(workspaceFilter(req, { _id: req.params.id }));
     if (!sprint) {
       return res.status(404).json({ message: 'Sprint not found' });
     }
@@ -70,7 +72,7 @@ export const updateSprint = async (req, res) => {
 
 export const startSprint = async (req, res) => {
   try {
-    const sprint = await Sprint.findById(req.params.id);
+    const sprint = await Sprint.findOne(workspaceFilter(req, { _id: req.params.id }));
     if (!sprint) {
       return res.status(404).json({ message: 'Sprint not found' });
     }
@@ -80,7 +82,7 @@ export const startSprint = async (req, res) => {
     await sprint.save();
 
     await Story.updateMany(
-      { sprintId: sprint._id, status: 'backlog' },
+      { ...workspaceFilter(req), sprintId: sprint._id, status: 'backlog' },
       { status: 'todo' }
     );
 
@@ -92,7 +94,7 @@ export const startSprint = async (req, res) => {
 
 export const finishSprint = async (req, res) => {
   try {
-    const sprint = await Sprint.findById(req.params.id);
+    const sprint = await Sprint.findOne(workspaceFilter(req, { _id: req.params.id }));
     if (!sprint) {
       return res.status(404).json({ message: 'Sprint not found' });
     }
@@ -102,7 +104,7 @@ export const finishSprint = async (req, res) => {
     await sprint.save();
 
     await Story.updateMany(
-      { sprintId: sprint._id, status: { $ne: 'ready_qa' } },
+      { ...workspaceFilter(req), sprintId: sprint._id, status: { $ne: 'ready_qa' } },
       { sprintId: null }
     );
 
@@ -114,13 +116,13 @@ export const finishSprint = async (req, res) => {
 
 export const deleteSprint = async (req, res) => {
   try {
-    const sprint = await Sprint.findById(req.params.id);
+    const sprint = await Sprint.findOne(workspaceFilter(req, { _id: req.params.id }));
     if (!sprint) {
       return res.status(404).json({ message: 'Sprint not found' });
     }
 
-    await Story.updateMany({ sprintId: sprint._id }, { sprintId: null });
-    await Sprint.findByIdAndDelete(req.params.id);
+    await Story.updateMany({ ...workspaceFilter(req), sprintId: sprint._id }, { sprintId: null });
+    await Sprint.findOneAndDelete(workspaceFilter(req, { _id: req.params.id }));
 
     return res.json({ message: 'Sprint deleted successfully' });
   } catch (error) {

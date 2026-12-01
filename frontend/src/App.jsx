@@ -1,3 +1,5 @@
+import { WorkspaceProvider, useWorkspace } from './context/WorkspaceContext';
+import { WorkspaceSwitcher } from './components/workspaces/WorkspaceSwitcher';
 import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -13,11 +15,12 @@ import { AttendanceDashboard } from './components/attendance/AttendanceDashboard
 
 const AppLayout = ({ children }) => {
   const { user } = useAuth();
+  const { activeWorkspace } = useWorkspace();
 
   return (
     <div className="app-container">
-      {user && <Navbar />}
-      <main className="main-content">{children}</main>
+      {user && <><Navbar /><WorkspaceSwitcher /></>}
+      <main className="main-content" key={`${user?._id || user?.id}:${user?.role}:${activeWorkspace?._id}:${activeWorkspace?.updatedAt}`}>{children}</main>
     </div>
   );
 };
@@ -25,6 +28,7 @@ const AppLayout = ({ children }) => {
 export const App = () => {
   return (
     <AuthProvider>
+      <WorkspaceProvider>
       <ParticleBackground />
       <BrowserRouter>
         <AppLayout>
@@ -89,6 +93,7 @@ export const App = () => {
           </Routes>
         </AppLayout>
       </BrowserRouter>
+          </WorkspaceProvider>
     </AuthProvider>
   );
 };

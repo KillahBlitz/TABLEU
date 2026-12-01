@@ -1,3 +1,4 @@
+import { PrivateImage } from '../common/PrivateImage';
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { boardService } from '../../services/boardService';
@@ -437,15 +438,9 @@ export const StoryModal = ({ isOpen, story, epics = [], sprints = [], users = []
                   <div className="attachment-grid">
                     {imageAttachments.map((att) => (
                       <div key={att._id} className="attachment-thumb">
-                        <img
+                        <PrivateImage
                           src={getFileUrl(att)}
                           alt={att.originalName}
-                          onError={(e) => {
-                            if (!e.target.dataset.triedFallback) {
-                              e.target.dataset.triedFallback = 'true';
-                              e.target.src = att.url || `/uploads/${att.filename}`;
-                            }
-                          }}
                           onClick={() => openLightbox(att)}
                         />
                         <div className="attachment-thumb-overlay">
@@ -615,16 +610,10 @@ export const StoryModal = ({ isOpen, story, epics = [], sprints = [], users = []
           )}
 
           <div className="lightbox-image-wrapper" onClick={(e) => e.stopPropagation()}>
-            <img
+            <PrivateImage
               src={getFileUrl(lightboxAttachment)}
               alt={lightboxAttachment.originalName}
               className="lightbox-image"
-              onError={(e) => {
-                if (!e.target.dataset.triedFallback) {
-                  e.target.dataset.triedFallback = 'true';
-                  e.target.src = lightboxAttachment.url || `/uploads/${lightboxAttachment.filename}`;
-                }
-              }}
             />
           </div>
 

@@ -15,6 +15,7 @@ const attachmentSchema = new mongoose.Schema(
 
 const storySchema = new mongoose.Schema(
   {
+    workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Workspace', required: true, index: true },
     title: {
       type: String,
       required: true,

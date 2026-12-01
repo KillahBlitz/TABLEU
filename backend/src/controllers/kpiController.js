@@ -1,3 +1,4 @@
+import { workspaceFilter, workspaceUsers } from '../middlewares/workspaceMiddleware.js';
 import Story from '../models/Story.js';
 import User from '../models/User.js';
 import Epic from '../models/Epic.js';
@@ -5,7 +6,7 @@ import Sprint from '../models/Sprint.js';
 
 export const getKpiSummary = async (req, res) => {
   try {
-    const stories = await Story.find();
+    const stories = await Story.find(workspaceFilter(req));
 
     const totalStories = stories.length;
     const completedStories = stories.filter((s) => s.status === 'ready_qa').length;
@@ -59,10 +60,10 @@ export const getKpiSummary = async (req, res) => {
 export const getKpisByUser = async (req, res) => {
   try {
     const { sprintId } = req.query;
-    const users = await User.find().select('-password').sort({ name: 1 });
+    const users = await User.find(workspaceUsers(req)).select('-password').sort({ name: 1 });
     const storyFilter = {};
     if (sprintId) storyFilter.sprintId = sprintId;
-    const allStories = await Story.find(storyFilter);
+    const allStories = await Story.find(workspaceFilter(req, storyFilter));
 
     const userKpis = users.map((user) => {
       const userStories = allStories.filter(
@@ -142,10 +143,10 @@ export const getKpisByUser = async (req, res) => {
 export const getKpisByEpic = async (req, res) => {
   try {
     const { sprintId } = req.query;
-    const epics = await Epic.find().sort({ title: 1 });
+    const epics = await Epic.find(workspaceFilter(req)).sort({ title: 1 });
     const storyFilter = {};
     if (sprintId) storyFilter.sprintId = sprintId;
-    const allStories = await Story.find(storyFilter);
+    const allStories = await Story.find(workspaceFilter(req, storyFilter));
 
     const epicKpis = epics.map((epic) => {
       const epicStories = allStories.filter(
@@ -198,12 +199,12 @@ export const getKpisByEpic = async (req, res) => {
 
 export const getKpiBySprint = async (req, res) => {
   try {
-    const sprint = await Sprint.findById(req.params.id);
+    const sprint = await Sprint.findOne(workspaceFilter(req, { _id: req.params.id }));
     if (!sprint) {
       return res.status(404).json({ message: 'Sprint not found' });
     }
 
-    const stories = await Story.find({ sprintId: sprint._id })
+    const stories = await Story.find({ ...workspaceFilter(req), sprintId: sprint._id })
       .populate('epicId', 'title color')
       .populate('assignedTo', 'name email avatarColor');
 

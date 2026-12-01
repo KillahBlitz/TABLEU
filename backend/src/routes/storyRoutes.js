@@ -1,3 +1,4 @@
+import { validateStoryReferences } from '../middlewares/workspaceMiddleware.js';
 import express from 'express';
 import {
   getStories,
@@ -19,9 +20,9 @@ const router = express.Router();
 
 router.get('/', protect, getStories);
 router.get('/:id', protect, getStoryById);
-router.post('/', protect, requireAdmin, createStory);
-router.put('/:id', protect, updateStory);
-router.put('/:id/status', protect, updateStoryStatus);
+router.post('/', protect, requireAdmin, validateStoryReferences, createStory);
+router.put('/:id', protect, validateStoryReferences, updateStory);
+router.put('/:id/status', protect, validateStoryReferences, updateStoryStatus);
 router.delete('/:id', protect, requireAdmin, deleteStory);
 
 router.post('/:id/attachments', protect, handleUpload, uploadAttachments);
