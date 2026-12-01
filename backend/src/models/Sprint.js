@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 
 const sprintSchema = new mongoose.Schema(
   {
+    workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Workspace', required: true, index: true },
     name: {
       type: String,
       required: true,

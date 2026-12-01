@@ -1,3 +1,4 @@
+import { PrivateImage } from '../common/PrivateImage';
 import React, { useRef, useState } from 'react';
 import {
   X,
@@ -145,7 +146,7 @@ export const SitemapLibraryDrawer = ({
               }}
             >
               <div className="sitemap-library-item-thumb">
-                <img src={item.imageUrl} alt={item.title} />
+                <PrivateImage src={item.imageUrl} alt={item.title} />
               </div>
 
               <div className="sitemap-library-item-info">

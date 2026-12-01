@@ -1,4 +1,12 @@
-const API_BASE = import.meta.env.VITE_API_URL || '/api';
+let activeWorkspace = '';
+export const setActiveWorkspace = id => { activeWorkspace = id; };
+export const getActiveWorkspace = () => activeWorkspace;
+export const workspaceHeaders = (workspaceId = activeWorkspace) => ({
+  ...(localStorage.getItem('tableu_token') ? { Authorization: `Bearer ${localStorage.getItem('tableu_token')}` } : {}),
+  ...(workspaceId ? { 'X-Workspace-Id': workspaceId } : {})
+});
+
+export const API_BASE = import.meta.env.VITE_API_URL || '/api';
 
 const getUploadBase = () => {
   if (API_BASE === '/api') return '';
@@ -13,10 +21,9 @@ const getUploadBase = () => {
 export const UPLOAD_BASE = getUploadBase();
 
 export const request = async (endpoint, options = {}) => {
-  const token = localStorage.getItem('tableu_token');
   const headers = {
     ...(options.headers || {}),
-    ...(token ? { Authorization: `Bearer ${token}` } : {})
+    ...workspaceHeaders(options.workspaceId)
   };
 
   if (!options.isFormData) {
@@ -33,11 +40,13 @@ export const request = async (endpoint, options = {}) => {
   }
 
   delete config.isFormData;
+  delete config.workspaceId;
 
   const response = await fetch(`${API_BASE}${endpoint}`, config);
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
+    if (data.code === 'WORKSPACE_ACCESS_DENIED') window.dispatchEvent(new Event('tableu:workspace-changed'));
     const error = new Error(data.message || 'API request failed');
     error.status = response.status;
     error.data = data;

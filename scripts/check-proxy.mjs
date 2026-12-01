@@ -12,19 +12,22 @@ const login = await request('/api/auth/login', {
 });
 assert.equal(login.status, 200);
 const { token } = await login.json();
+const workspaces = await (await request('/api/workspaces', { headers: { Authorization: `Bearer ${token}` } })).json();
+const workspaceId = workspaces[0]._id;
+const headers = { Authorization: `Bearer ${token}`, 'X-Workspace-Id': workspaceId };
 // A file above Nginx's default 1 MiB catches upload proxy regressions.
 const content = 'x'.repeat(2 * 1024 * 1024);
 const form = new FormData();
 form.append('files', new Blob([content], { type: 'image/png' }), 'smoke.png');
 const upload = await request('/api/sitemap/upload', {
-  method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form
+  method: 'POST', headers, body: form
 });
 assert.equal(upload.status, 200);
 const { file } = await upload.json();
 for (const prefix of ['/api/uploads/', '/uploads/']) {
-  assert.equal(await (await request(prefix + file.filename)).text(), content);
+  assert.equal(await (await request(prefix + file.filename, { headers })).text(), content);
 }
-const socket = io(base, { auth: { token }, transports: ['websocket'], reconnection: false, timeout: 5000 });
+const socket = io(base, { auth: { token, workspaceId }, transports: ['websocket'], reconnection: false, timeout: 5000 });
 try {
   await new Promise((resolve, reject) => {
     socket.once('connect', resolve);

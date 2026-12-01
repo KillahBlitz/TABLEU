@@ -1,9 +1,11 @@
+import { useAuth } from '../../context/AuthContext';
 import React, { useState, useEffect } from 'react';
 import { authService } from '../../services/authService';
 import { RoleBadge } from '../common/RoleBadge';
 import { X, Users, Trash2, Shield, UserX, AlertTriangle } from 'lucide-react';
 
 export const UserManagerModal = ({ isOpen, onClose, onUsersUpdated }) => {
+  const { isSuperAdmin } = useAuth();
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -12,7 +14,7 @@ export const UserManagerModal = ({ isOpen, onClose, onUsersUpdated }) => {
     try {
       setLoading(true);
       setError('');
-      const data = await authService.getUsers();
+      const data = await authService.getUsers(true);
       setUsers(data);
     } catch (err) {
       setError(err.message || 'Error al cargar la lista de usuarios');
@@ -59,7 +61,7 @@ export const UserManagerModal = ({ isOpen, onClose, onUsersUpdated }) => {
         {error && <div className="auth-error" style={{ marginBottom: '16px' }}>{error}</div>}
 
         <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', marginBottom: '16px' }}>
-          Como Administrador, puedes consultar el equipo y eliminar cuentas de desarrolladores. Las cuentas con rol de Administrador están protegidas.
+          Puedes consultar el equipo y eliminar cuentas de desarrolladores. Super Admin también puede cambiar los roles; los permisos de áreas se configuran en Administrar áreas.
         </p>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: '380px', overflowY: 'auto' }}>
@@ -98,7 +100,19 @@ export const UserManagerModal = ({ isOpen, onClose, onUsersUpdated }) => {
                   </div>
                 </div>
 
-                <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  {isSuperAdmin && u.email !== 'jacobo.monroy@tableu.io' && <select aria-label={`Rol de ${u.name}`} value={u.role}
+                    onChange={async event => {
+                      try {
+                        await authService.updateUserRole(u._id, { role: event.target.value });
+                        await fetchUsers();
+                        onUsersUpdated?.();
+                      } catch (err) { setError(err.message); }
+                    }}>
+                    <option value="developer">Desarrollador</option>
+                    <option value="admin">Admin</option>
+                    <option value="superAdmin">Super Admin</option>
+                  </select>}
                   {u.role === 'developer' ? (
                     <button
                       className="btn btn-danger btn-sm"

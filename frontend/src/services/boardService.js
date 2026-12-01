@@ -1,4 +1,4 @@
-import api from './api';
+import api, { workspaceHeaders, API_BASE } from './api';
 
 export const boardService = {
   getStories: (params = {}) => {
@@ -27,11 +27,8 @@ export const boardService = {
     `/api/stories/${storyId}/attachments/${attachmentId}/download`,
 
   downloadAttachment: async (storyId, attachment) => {
-    const token = localStorage.getItem('tableu_token');
-    const response = await fetch(`/api/stories/${storyId}/attachments/${attachment._id}/download`, {
-      headers: {
-        ...(token ? { Authorization: `Bearer ${token}` } : {})
-      }
+    const response = await fetch(`${API_BASE}/stories/${storyId}/attachments/${attachment._id}/download`, {
+      headers: workspaceHeaders()
     });
 
     if (!response.ok) {

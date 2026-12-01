@@ -1,10 +1,8 @@
+import { uploadDir } from '../config/storage.js';
+import { workspaceFilter } from '../middlewares/workspaceMiddleware.js';
 import Story from '../models/Story.js';
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 
 export const getStories = async (req, res) => {
   try {
@@ -22,7 +20,7 @@ export const getStories = async (req, res) => {
 
     if (category) filter.category = category;
 
-    const stories = await Story.find(filter)
+    const stories = await Story.find(workspaceFilter(req, filter))
       .populate('epicId', 'title color')
       .populate('sprintId', 'name status startDate endDate')
       .populate('assignedTo', 'name email avatarColor role')
@@ -37,7 +35,7 @@ export const getStories = async (req, res) => {
 
 export const getStoryById = async (req, res) => {
   try {
-    const story = await Story.findById(req.params.id)
+    const story = await Story.findOne(workspaceFilter(req, { _id: req.params.id }))
       .populate('epicId', 'title color')
       .populate('sprintId', 'name status')
       .populate('assignedTo', 'name email avatarColor role')
@@ -83,6 +81,7 @@ export const createStory = async (req, res) => {
     const defaultStatus = resolvedSprintId ? (status || 'todo') : (status || 'backlog');
 
     const story = await Story.create({
+      ...workspaceFilter(req),
       title,
       description: description || '',
       category: category || 'tarea',
@@ -100,7 +99,7 @@ export const createStory = async (req, res) => {
       createdBy: req.user._id
     });
 
-    const populatedStory = await Story.findById(story._id)
+    const populatedStory = await Story.findOne(workspaceFilter(req, { _id: story._id }))
       .populate('epicId', 'title color')
       .populate('sprintId', 'name status')
       .populate('assignedTo', 'name email avatarColor');
@@ -113,12 +112,12 @@ export const createStory = async (req, res) => {
 
 export const updateStory = async (req, res) => {
   try {
-    const story = await Story.findById(req.params.id);
+    const story = await Story.findOne(workspaceFilter(req, { _id: req.params.id }));
     if (!story) {
       return res.status(404).json({ message: 'Story not found' });
     }
 
-    const isAdmin = req.user && req.user.role === 'admin';
+    const isAdmin = req.user && ['superAdmin', 'admin'].includes(req.user.role);
 
     if (isAdmin) {
       const adminFields = [
@@ -176,7 +175,7 @@ export const updateStory = async (req, res) => {
 
     await story.save();
 
-    const updatedStory = await Story.findById(story._id)
+    const updatedStory = await Story.findOne(workspaceFilter(req, { _id: story._id }))
       .populate('epicId', 'title color')
       .populate('sprintId', 'name status')
       .populate('assignedTo', 'name email avatarColor');
@@ -190,7 +189,7 @@ export const updateStory = async (req, res) => {
 export const updateStoryStatus = async (req, res) => {
   try {
     const { status, order, sprintId } = req.body;
-    const story = await Story.findById(req.params.id);
+    const story = await Story.findOne(workspaceFilter(req, { _id: req.params.id }));
 
     if (!story) {
       return res.status(404).json({ message: 'Story not found' });
@@ -210,7 +209,7 @@ export const updateStoryStatus = async (req, res) => {
 
     await story.save();
 
-    const updatedStory = await Story.findById(story._id)
+    const updatedStory = await Story.findOne(workspaceFilter(req, { _id: story._id }))
       .populate('epicId', 'title color')
       .populate('sprintId', 'name status')
       .populate('assignedTo', 'name email avatarColor');
@@ -223,12 +222,11 @@ export const updateStoryStatus = async (req, res) => {
 
 export const deleteStory = async (req, res) => {
   try {
-    const story = await Story.findById(req.params.id);
+    const story = await Story.findOne(workspaceFilter(req, { _id: req.params.id }));
     if (!story) {
       return res.status(404).json({ message: 'Story not found' });
     }
 
-    const uploadDir = path.resolve(__dirname, '../../uploads');
     if (story.attachments && story.attachments.length > 0) {
       story.attachments.forEach((att) => {
         const filePath = path.join(uploadDir, att.filename);
@@ -238,7 +236,7 @@ export const deleteStory = async (req, res) => {
       });
     }
 
-    await Story.findByIdAndDelete(req.params.id);
+    await Story.findOneAndDelete(workspaceFilter(req, { _id: req.params.id }));
     return res.json({ message: 'Story deleted successfully' });
   } catch (error) {
     return res.status(500).json({ message: error.message });
@@ -247,7 +245,7 @@ export const deleteStory = async (req, res) => {
 
 export const uploadAttachments = async (req, res) => {
   try {
-    const story = await Story.findById(req.params.id);
+    const story = await Story.findOne(workspaceFilter(req, { _id: req.params.id }));
     if (!story) {
       return res.status(404).json({ message: 'Story not found' });
     }
@@ -274,7 +272,7 @@ export const uploadAttachments = async (req, res) => {
     story.attachments.push(...newAttachments);
     await story.save();
 
-    const updatedStory = await Story.findById(story._id)
+    const updatedStory = await Story.findOne(workspaceFilter(req, { _id: story._id }))
       .populate('epicId', 'title color')
       .populate('sprintId', 'name status')
       .populate('assignedTo', 'name email avatarColor');
@@ -287,7 +285,7 @@ export const uploadAttachments = async (req, res) => {
 
 export const getAttachmentFile = async (req, res) => {
   try {
-    const story = await Story.findById(req.params.id);
+    const story = await Story.findOne(workspaceFilter(req, { _id: req.params.id }));
     if (!story) {
       return res.status(404).json({ message: 'Story not found' });
     }
@@ -297,7 +295,6 @@ export const getAttachmentFile = async (req, res) => {
       return res.status(404).json({ message: 'Attachment not found' });
     }
 
-    const uploadDir = path.resolve(__dirname, '../../uploads');
     const filePath = path.join(uploadDir, attachment.filename);
 
     if (!fs.existsSync(filePath)) {
@@ -313,7 +310,7 @@ export const getAttachmentFile = async (req, res) => {
 
 export const downloadAttachment = async (req, res) => {
   try {
-    const story = await Story.findById(req.params.id);
+    const story = await Story.findOne(workspaceFilter(req, { _id: req.params.id }));
     if (!story) {
       return res.status(404).json({ message: 'Story not found' });
     }
@@ -323,7 +320,6 @@ export const downloadAttachment = async (req, res) => {
       return res.status(404).json({ message: 'Attachment not found' });
     }
 
-    const uploadDir = path.resolve(__dirname, '../../uploads');
     const filePath = path.join(uploadDir, attachment.filename);
 
     if (!fs.existsSync(filePath)) {
@@ -338,7 +334,7 @@ export const downloadAttachment = async (req, res) => {
 
 export const deleteAttachment = async (req, res) => {
   try {
-    const story = await Story.findById(req.params.id);
+    const story = await Story.findOne(workspaceFilter(req, { _id: req.params.id }));
     if (!story) {
       return res.status(404).json({ message: 'Story not found' });
     }
@@ -348,7 +344,6 @@ export const deleteAttachment = async (req, res) => {
       return res.status(404).json({ message: 'Attachment not found' });
     }
 
-    const uploadDir = path.resolve(__dirname, '../../uploads');
     const filePath = path.join(uploadDir, attachment.filename);
     if (fs.existsSync(filePath)) {
       fs.unlinkSync(filePath);
@@ -357,7 +352,7 @@ export const deleteAttachment = async (req, res) => {
     story.attachments.pull(req.params.attachId);
     await story.save();
 
-    const updatedStory = await Story.findById(story._id)
+    const updatedStory = await Story.findOne(workspaceFilter(req, { _id: story._id }))
       .populate('epicId', 'title color')
       .populate('sprintId', 'name status')
       .populate('assignedTo', 'name email avatarColor');

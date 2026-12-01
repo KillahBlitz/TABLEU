@@ -1,11 +1,10 @@
+import { uploadDir } from '../config/storage.js';
+import Upload from '../models/Upload.js';
+import Story from '../models/Story.js';
+import { workspaceFilter } from './workspaceMiddleware.js';
 import multer from 'multer';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import fs from 'fs';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const uploadDir = path.resolve(__dirname, '../../uploads');
 
 if (!fs.existsSync(uploadDir)) {
   fs.mkdirSync(uploadDir, { recursive: true });
@@ -53,8 +52,13 @@ export const upload = multer({
   }
 });
 
-export const handleUpload = (req, res, next) => {
-  upload.array('files', 10)(req, res, (err) => {
+export const handleUpload = async (req, res, next) => {
+  try {
+    if (req.params.id && !await Story.exists(workspaceFilter(req, { _id: req.params.id }))) {
+      return res.status(404).json({ message: 'Historia no encontrada en esta área.' });
+    }
+  } catch (error) { return next(error); }
+  upload.array('files', 10)(req, res, async (err) => {
     if (err instanceof multer.MulterError) {
       if (err.code === 'LIMIT_FILE_SIZE') {
         return res.status(400).json({ message: 'El archivo excede el tamaño máximo permitido de 25MB' });
@@ -66,6 +70,12 @@ export const handleUpload = (req, res, next) => {
     } else if (err) {
       return res.status(400).json({ message: err.message || 'Error al procesar los archivos' });
     }
-    next();
+    try {
+      await Upload.insertMany((req.files || []).map(file => ({ ...workspaceFilter(req), filename: file.filename })));
+      next();
+    } catch (error) {
+      for (const file of req.files || []) await fs.promises.unlink(file.path).catch(() => {});
+      next(error);
+    }
   });
 };

@@ -1,5 +1,5 @@
 export const requireAdmin = (req, res, next) => {
-  if (req.user && req.user.role === 'admin') {
+  if (req.user && ['superAdmin', 'admin'].includes(req.user.role)) {
     return next();
   }
   return res.status(403).json({
@@ -17,3 +17,5 @@ export const requireRole = (...roles) => {
     });
   };
 };
+
+export const requireSuperAdmin = requireRole('superAdmin');

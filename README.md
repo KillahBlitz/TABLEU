@@ -35,6 +35,18 @@ Usa Node 24 y configura `backend/.env` a partir de `backend/.env.example` con tu
 
 Consulta la [guía de despliegue en K3s](GUIA_DESPLIEGUE.md).
 
+## Áreas de trabajo y permisos
+
+- La única cuenta predeterminada es `jacobo.monroy@tableu.io`, con rol `superAdmin`. Su contraseña inicial sigue viniendo de `DEFAULT_ADMIN_PASSWORD`; una cuenta existente conserva su contraseña.
+- `superAdmin` ve todas las áreas. Desde **Administrar áreas** puede crearlas, renombrarlas, eliminarlas y asignar administradores y desarrolladores. Desde **Usuarios y roles** puede cambiar el rol de las cuentas registradas.
+- `admin` conserva la gestión de historias, épicas, sprints, mapas, métricas y equipo dentro de sus áreas asignadas. No puede crear áreas ni cambiar sus integrantes ni convertirse en `superAdmin`.
+- `developer` accede únicamente a las áreas asignadas y conserva sus permisos de trabajo sobre historias. Las cuentas nuevas se registran como desarrolladores sin áreas hasta que `superAdmin` les dé acceso.
+- El selector **Área de trabajo** cambia todos los módulos y recuerda la selección por usuario. Los adjuntos y la colaboración en tiempo real también se restringen al área.
+
+Al iniciar por primera vez esta versión, una migración crea **Principal**, mueve allí los datos existentes y mantiene el acceso del equipo existente. Elimina las cuentas predeterminadas de Christopher y Lizbeth, transfiere sus referencias en tareas a Jacobo y elimina sus registros personales de asistencia. La migración es reanudable y no se repite después de completarse. Eliminar un área borra su contenido y sus archivos tras la confirmación en pantalla.
+
+La API de datos requiere el encabezado `X-Workspace-Id`, además del token de sesión. Las pruebas de `backend/test_deployment.js` comprueban migración, aislamiento entre áreas, los tres roles, adjuntos, WebSocket y revocación de accesos usando una base y una carpeta de archivos temporales.
+
 ## Despliegue con GitHub Actions
 
 - `devel` → Environment/namespace `tableu-dev` → `https://tableu-dev.kinasisdev.com`.

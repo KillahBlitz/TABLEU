@@ -1,25 +1,15 @@
+import { workspaceRoom } from './workspaceController.js';
+import { workspaceFilter } from '../middlewares/workspaceMiddleware.js';
 import Sitemap from '../models/Sitemap.js';
-import path from 'path';
-import fs from 'fs';
-import { fileURLToPath } from 'url';
 import { getIO } from '../socket.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-export const getSitemap = async (_req, res) => {
+export const getSitemap = async (req, res) => {
   try {
-    let sitemap = await Sitemap.findOne({ key: 'main' })
-      .populate('updatedBy', 'name email avatarColor');
-
-    if (!sitemap) {
-      sitemap = await Sitemap.create({
-        key: 'main',
-        nodes: [],
-        edges: [],
-        viewport: { x: 0, y: 0, zoom: 1 }
-      });
-    }
+    const sitemap = await Sitemap.findOneAndUpdate(
+      { ...workspaceFilter(req), key: 'main' },
+      { $setOnInsert: { nodes: [], edges: [], library: [], viewport: { x: 0, y: 0, zoom: 1 } } },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    ).populate('updatedBy', 'name email avatarColor');
 
     return res.json(sitemap);
   } catch (error) {
@@ -31,10 +21,10 @@ export const updateSitemap = async (req, res) => {
   try {
     const { nodes, edges, viewport, library } = req.body;
 
-    let sitemap = await Sitemap.findOne({ key: 'main' });
+    let sitemap = await Sitemap.findOne({ ...workspaceFilter(req), key: 'main' });
 
     if (!sitemap) {
-      sitemap = new Sitemap({ key: 'main' });
+      sitemap = new Sitemap({ ...workspaceFilter(req), key: 'main' });
     }
 
     if (nodes !== undefined) {
@@ -53,7 +43,7 @@ export const updateSitemap = async (req, res) => {
     sitemap.updatedBy = req.user._id;
     await sitemap.save();
 
-    const populated = await Sitemap.findById(sitemap._id)
+    const populated = await Sitemap.findOne(workspaceFilter(req, { _id: sitemap._id }))
       .populate('updatedBy', 'name email avatarColor');
 
     return res.json(populated);
@@ -88,33 +78,13 @@ export const uploadSitemapImage = async (req, res) => {
   }
 };
 
-export const getSitemapImage = async (req, res) => {
-  try {
-    const filename = req.params.filename;
-    const uploadDir = path.resolve(__dirname, '../../uploads');
-    const filePath = path.join(uploadDir, filename);
-
-    if (fs.existsSync(filePath)) {
-      return res.sendFile(filePath);
-    }
-
-    const files = fs.readdirSync(uploadDir);
-    const matched = files.find((f) => f.startsWith(filename.split('.')[0]));
-    if (matched) {
-      return res.sendFile(path.join(uploadDir, matched));
-    }
-
-    return res.status(404).json({ message: 'Image not found' });
-  } catch (error) {
-    return res.status(500).json({ message: error.message });
-  }
-};
+export { getUploadFile as getSitemapImage } from './uploadController.js';
 
 export const clearSitemap = async (req, res) => {
   try {
-    let sitemap = await Sitemap.findOne({ key: 'main' });
+    let sitemap = await Sitemap.findOne({ ...workspaceFilter(req), key: 'main' });
     if (!sitemap) {
-      sitemap = new Sitemap({ key: 'main' });
+      sitemap = new Sitemap({ ...workspaceFilter(req), key: 'main' });
     }
 
     sitemap.nodes = [];
@@ -122,7 +92,7 @@ export const clearSitemap = async (req, res) => {
     sitemap.updatedBy = req.user._id;
     await sitemap.save();
 
-    getIO()?.to('sitemap-room').emit('sitemap:updated', {
+    getIO()?.to(workspaceRoom(req.workspace._id)).emit('sitemap:updated', {
       nodes: [],
       edges: [],
       viewport: sitemap.viewport,

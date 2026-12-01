@@ -9,21 +9,50 @@ export const AuthProvider = ({ children }) => {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let alive = true;
     const initAuth = async () => {
       if (token) {
         try {
           const data = await authService.getMe();
-          setUser(data.user);
+          if (alive) setUser(data.user);
         } catch (error) {
+          if (alive) {
+            localStorage.removeItem('tableu_token');
+            setToken(null);
+            setUser(null);
+          }
+        }
+      }
+      if (alive) setLoading(false);
+    };
+    initAuth();
+    return () => { alive = false; };
+  }, [token]);
+
+  useEffect(() => {
+    if (!token) return;
+    let alive = true;
+    const refreshIdentity = async () => {
+      try {
+        const data = await authService.getMe();
+        if (alive) setUser(data.user);
+      } catch (error) {
+        if (alive && error.status === 401) {
           localStorage.removeItem('tableu_token');
           setToken(null);
           setUser(null);
         }
       }
-      setLoading(false);
     };
-
-    initAuth();
+    const timer = setInterval(refreshIdentity, 30000);
+    window.addEventListener('focus', refreshIdentity);
+    window.addEventListener('tableu:workspace-changed', refreshIdentity);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      window.removeEventListener('focus', refreshIdentity);
+      window.removeEventListener('tableu:workspace-changed', refreshIdentity);
+    };
   }, [token]);
 
   const login = async (email, password) => {
@@ -48,7 +77,8 @@ export const AuthProvider = ({ children }) => {
     setUser(null);
   };
 
-  const isAdmin = user?.role === 'admin';
+  const isSuperAdmin = user?.role === 'superAdmin';
+  const isAdmin = isSuperAdmin || user?.role === 'admin';
 
   return (
     <AuthContext.Provider
@@ -59,7 +89,8 @@ export const AuthProvider = ({ children }) => {
         login,
         register,
         logout,
-        isAdmin
+        isAdmin,
+        isSuperAdmin
       }}
     >
       {children}

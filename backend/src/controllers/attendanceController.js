@@ -1,3 +1,4 @@
+import { workspaceFilter, workspaceUsers } from '../middlewares/workspaceMiddleware.js';
 import Attendance from '../models/Attendance.js';
 import User from '../models/User.js';
 import Story from '../models/Story.js';
@@ -10,7 +11,7 @@ const normalizeDate = (dateStr) => {
 export const getAttendance = async (req, res) => {
   try {
     const { date, startDate, endDate } = req.query;
-    const users = await User.find().select('-password').sort({ name: 1 });
+    const users = await User.find(workspaceUsers(req)).select('-password').sort({ name: 1 });
 
     let filter = {};
 
@@ -26,7 +27,7 @@ export const getAttendance = async (req, res) => {
       filter.date = normalizeDate(new Date());
     }
 
-    const records = await Attendance.find(filter)
+    const records = await Attendance.find(workspaceFilter(req, filter))
       .populate('userId', 'name email role jobRole avatarColor requiredHours')
       .populate('markedBy', 'name')
       .sort({ date: 1 });
@@ -73,10 +74,11 @@ export const markAttendance = async (req, res) => {
       return res.status(400).json({ message: 'userId, date and status are required' });
     }
 
+    if (!await User.exists({ ...workspaceUsers(req), _id: userId })) return res.status(400).json({ message: 'El usuario no pertenece a esta área.' });
     const normalized = normalizeDate(date);
 
     const record = await Attendance.findOneAndUpdate(
-      { userId, date: normalized },
+      { ...workspaceFilter(req), userId, date: normalized },
       {
         userId,
         date: normalized,
@@ -101,9 +103,12 @@ export const bulkMarkAttendance = async (req, res) => {
       return res.status(400).json({ message: 'records array is required' });
     }
 
+    for (const record of records) {
+      if (!await User.exists({ ...workspaceUsers(req), _id: record.userId })) return res.status(400).json({ message: 'El usuario no pertenece a esta área.' });
+    }
     const operations = records.map((r) => ({
       updateOne: {
-        filter: { userId: r.userId, date: normalizeDate(r.date) },
+        filter: { ...workspaceFilter(req), userId: r.userId, date: normalizeDate(r.date) },
         update: {
           $set: {
             status: r.status,
@@ -138,8 +143,8 @@ export const getAttendanceSummary = async (req, res) => {
     const start = normalizeDate(startDate);
     const end = normalizeDate(endDate);
 
-    const users = await User.find().select('-password').sort({ name: 1 });
-    const records = await Attendance.find({
+    const users = await User.find(workspaceUsers(req)).select('-password').sort({ name: 1 });
+    const records = await Attendance.find({ ...workspaceFilter(req),
       date: { $gte: start, $lte: end }
     });
 
@@ -180,11 +185,11 @@ export const getAttendanceSummary = async (req, res) => {
 export const getCoveredHours = async (req, res) => {
   try {
     const { sprintId } = req.query;
-    const users = await User.find().select('-password').sort({ name: 1 });
+    const users = await User.find(workspaceUsers(req)).select('-password').sort({ name: 1 });
 
     const storyFilter = {};
     if (sprintId) storyFilter.sprintId = sprintId;
-    const allStories = await Story.find(storyFilter);
+    const allStories = await Story.find(workspaceFilter(req, storyFilter));
 
     const usersCovered = users.map((user) => {
       const userStories = allStories.filter(
@@ -253,7 +258,7 @@ export const updateRequiredHours = async (req, res) => {
       return res.status(400).json({ message: 'userId is required' });
     }
 
-    const user = await User.findById(userId);
+    const user = await User.findOne({ ...workspaceUsers(req), _id: userId });
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }

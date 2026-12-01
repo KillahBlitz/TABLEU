@@ -3,7 +3,11 @@ import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
-import { unlink } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import bcrypt from 'bcryptjs';
+import { testWorkspaces } from './test_workspaces.js';
 import { fileURLToPath } from 'node:url';
 import mongoose from 'mongoose';
 import { io } from 'socket.io-client';
@@ -20,6 +24,11 @@ let child;
 let base;
 let output = '';
 const uploads = new Set();
+const uploadDir = await mkdtemp(path.join(tmpdir(), 'tableu-test-uploads-'));
+const db = client.db(database);
+const legacyUser = new mongoose.Types.ObjectId();
+const removedUser = new mongoose.Types.ObjectId();
+const legacyStory = new mongoose.Types.ObjectId();
 
 async function start(overrides = {}) {
   const reservation = createServer();
@@ -32,7 +41,7 @@ async function start(overrides = {}) {
     cwd,
     env: { ...process.env, NODE_ENV: 'production', PORT: String(port), MONGO_URI: uri,
       MONGO_DB: database, JWT_SECRET: randomBytes(32).toString('hex'),
-      DEFAULT_ADMIN_PASSWORD: adminPassword, ...overrides },
+      DEFAULT_ADMIN_PASSWORD: adminPassword, UPLOAD_DIR: uploadDir, ...overrides },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   child.stdout.on('data', data => { output += data; });
@@ -65,17 +74,35 @@ const login = password => request('/api/auth/login', {
 
 try {
   await client.connect();
+  const password = await bcrypt.hash(adminPassword, 10);
+  await db.collection('users').insertMany([
+    { _id: legacyUser, email: 'legacy@example.test', name: 'Existing developer', password, role: 'developer' },
+    { _id: removedUser, email: 'christopher.figueroa@tableu.io', name: 'Christopher', password, role: 'admin' },
+    { email: 'lizbeth.loza@tableu.io', name: 'Lizbeth', password, role: 'admin' }
+  ]);
+  await db.collection('stories').insertOne({ _id: legacyStory, title: 'Existing story', status: 'backlog', createdBy: removedUser, assignedTo: removedUser });
+  await db.collection('sitemaps').insertOne({ key: 'main', nodes: [{ id: 'legacy', type: 'note', content: 'Existing map' }], edges: [], library: [] });
+  await db.collection('sitemaps').createIndex({ key: 1 }, { unique: true });
+  await db.collection('attendances').createIndex({ userId: 1, date: 1 }, { unique: true });
   await start();
   const ready = await request('/api/health/ready');
   assert.equal(ready.status, 200);
   assert.deepEqual(await ready.json(), { status: 'ok' });
-  assert.equal(await client.db(database).collection('users').countDocuments({ role: 'admin' }), 3);
+  assert.equal(await client.db(database).collection('users').countDocuments({ role: 'superAdmin' }), 1);
   assert.equal((await request('/api/auth/me')).status, 401);
   assert.equal((await login('incorrect-password')).status, 401);
   const signedIn = await login(adminPassword);
   assert.equal(signedIn.status, 200);
-  const { token } = await signedIn.json();
-  const headers = { Authorization: `Bearer ${token}` };
+  const { token, user: rootUser } = await signedIn.json();
+  assert.equal(rootUser.role, 'superAdmin');
+  const workspace = await db.collection('workspaces').findOne({ name: 'Principal' });
+  const headers = { Authorization: `Bearer ${token}`, 'X-Workspace-Id': String(workspace._id) };
+  assert.equal(await db.collection('users').countDocuments({ email: { $in: ['christopher.figueroa@tableu.io', 'lizbeth.loza@tableu.io'] } }), 0);
+  const migratedStory = await db.collection('stories').findOne({ _id: legacyStory });
+  assert.equal(String(migratedStory.workspaceId), String(workspace._id));
+  assert.equal(String(migratedStory.createdBy), rootUser._id);
+  assert.ok(workspace.members.some(id => String(id) === String(legacyUser)));
+  assert.equal((await db.collection('sitemaps').findOne({ key: 'main' })).nodes[0].content, 'Existing map');
   assert.equal((await request('/api/auth/me', { headers })).status, 200);
   assert.equal((await request('/api/users', { headers })).status, 200);
 
@@ -86,7 +113,7 @@ try {
   assert.equal(developer.status, 201);
   const dev = await developer.json();
   assert.equal(dev.user.role, 'developer');
-  const denied = await request('/api/sitemap/upload', { method: 'POST', headers: { Authorization: `Bearer ${dev.token}` } });
+  const denied = await request('/api/sitemap/upload', { method: 'POST', headers: { Authorization: `Bearer ${dev.token}`, 'X-Workspace-Id': String(workspace._id) } });
   assert.equal(denied.status, 403);
 
   const contents = 'tableu-attachment-' + randomBytes(16).toString('hex');
@@ -98,9 +125,9 @@ try {
   assert.ok(file.filename && !file.filename.includes('/'));
   uploads.add(file.filename);
   for (const prefix of ['/api/uploads/', '/uploads/']) {
-    assert.equal(await (await request(prefix + file.filename)).text(), contents);
+    assert.equal(await (await request(prefix + file.filename, { headers })).text(), contents);
   }
-  const socket = io(base, { auth: { token }, transports: ['websocket'], reconnection: false, timeout: 5000 });
+  const socket = io(base, { auth: { token, workspaceId: String(workspace._id) }, transports: ['websocket'], reconnection: false, timeout: 5000 });
   try {
     await new Promise((resolve, reject) => {
       socket.once('connect', resolve);
@@ -108,19 +135,27 @@ try {
     });
   } finally { socket.disconnect(); }
 
+  await testWorkspaces({ request, db, token, workspace, dev, file, contents, base, rootUser, adminPassword });
   await stop();
+  // Simulate the previous release's role: startup must upgrade it without resetting its password.
+  await db.collection('users').updateOne({ email: 'jacobo.monroy@tableu.io' }, { $set: { role: 'admin' } });
   // A later deployment must not reset existing administrators or remove uploads.
   await start({ DEFAULT_ADMIN_PASSWORD: 'different-bootstrap-password' });
   assert.equal((await login(adminPassword)).status, 200);
   assert.equal((await login('different-bootstrap-password')).status, 401);
-  assert.equal(await (await request('/api/uploads/' + file.filename)).text(), contents);
+  const restartLogin = await (await login(adminPassword)).json();
+  assert.equal(restartLogin.user.role, 'superAdmin');
+  const restartedHeaders = { ...headers, Authorization: `Bearer ${restartLogin.token}` };
+  assert.equal(await (await request('/api/uploads/' + file.filename, { headers: restartedHeaders })).text(), contents);
+  assert.equal(await db.collection('workspaces').countDocuments({ name: 'Principal' }), 1);
+  assert.equal(await db.collection('users').countDocuments({ email: 'christopher.figueroa@tableu.io' }), 0);
   await stop();
   await assert.rejects(() => start({ JWT_SECRET: '' }), /terminó durante el arranque/);
   assert.match(output, /Configura JWT_SECRET/);
   console.log('PASS salud, administradores iniciales, autenticación, permisos, adjuntos, WebSocket y conservación tras reinicio.');
 } finally {
   await stop();
-  for (const filename of uploads) await unlink(new URL('uploads/' + filename, import.meta.url)).catch(() => {});
+  await rm(uploadDir, { recursive: true, force: true });
   await client.db(database).dropDatabase();
   await client.close();
 }

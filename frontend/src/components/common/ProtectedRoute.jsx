@@ -1,10 +1,12 @@
+import { useWorkspace } from '../../context/WorkspaceContext';
 import React from 'react';
 import { Navigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { ShieldAlert } from 'lucide-react';
 
 export const ProtectedRoute = ({ children, adminOnly = false }) => {
-  const { user, loading, isAdmin } = useAuth();
+  const { user, loading, isAdmin, isSuperAdmin } = useAuth();
+  const workspace = useWorkspace();
 
   if (loading) {
     return (
@@ -30,5 +32,12 @@ export const ProtectedRoute = ({ children, adminOnly = false }) => {
     );
   }
 
+  if (workspace.loading) return <div className="workspace-empty" role="status">Cargando áreas de trabajo…</div>;
+  if (workspace.error) return <div className="workspace-empty"><p role="alert">{workspace.error}</p><button className="btn btn-secondary" onClick={() => workspace.refresh().catch(() => {})}>Reintentar</button></div>;
+  if (!workspace.activeWorkspace) return <div className="workspace-empty">
+    <ShieldAlert size={40} color="var(--accent-todo)" />
+    <h2>{isSuperAdmin ? 'Crea tu primera área de trabajo' : 'Aún no tienes áreas asignadas'}</h2>
+    <p>{isSuperAdmin ? 'Usa “Administrar áreas” para crear un tablero e invitar a tu equipo.' : 'Super Admin debe darte acceso a un área. Aparecerá aquí cuando te la asigne.'}</p>
+  </div>;
   return children;
 };

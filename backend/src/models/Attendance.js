@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 
 const attendanceSchema = new mongoose.Schema(
   {
+    workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Workspace', required: true, index: true },
     userId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
@@ -30,7 +31,7 @@ const attendanceSchema = new mongoose.Schema(
   }
 );
 
-attendanceSchema.index({ userId: 1, date: 1 }, { unique: true });
+attendanceSchema.index({ workspaceId: 1, userId: 1, date: 1 }, { unique: true });
 
 const Attendance = mongoose.model('Attendance', attendanceSchema);
 
