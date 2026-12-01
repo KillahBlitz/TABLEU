@@ -1,55 +1,156 @@
-name: CI/CD Pipeline - TABLEU Production
+name: TABLEU CI/CD
 
 on:
   push:
-    branches:
-      - main
+    branches: [devel, main]
+  pull_request:
+    branches: [devel, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tableu-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  preparar-deploy:
-    name: 🔍 Preparando deploy
-    runs-on: self-hosted
+  verify:
+    name: Validar aplicación
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mongodb:
+        image: mongo:8.0
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1})'"
+          --health-interval 10s --health-timeout 5s --health-retries 10
     steps:
-      - name: ⚡ Validar conexión y entorno del Runner
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+      - run: npm ci --prefix backend
+      - run: npm ci --prefix frontend
+      - run: npm run build --prefix frontend
+        env:
+          VITE_API_URL: /api
+      - name: Comprobar backend y despliegue con MongoDB temporal
         run: |
-          echo "=========================================="
-          echo "  Verificando estado del runner y entorno"
-          echo "=========================================="
-          echo "Directorio de trabajo actual: $PWD"
-          echo "Usuario ejecutando: $(whoami)"
-          docker --version
-          docker compose version
-          echo "¡El runner está listo y conectado correctamente!"
+          node --check backend/src/server.js
+          node backend/test_deployment.js
+        env:
+          TEST_MONGO_URI: mongodb://127.0.0.1:27017
+      - uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5.2.0
+        with:
+          version: v1.37.2
+      - name: Comprobar manifiestos y scripts
+        run: |
+          kubectl kustomize k8s/devel > /dev/null
+          kubectl kustomize k8s/prod > /dev/null
+          bash -n scripts/deploy-k8s.sh
+          bash -n scripts/smoke-containers.sh
 
-  deploy-prod:
-    name: 🚀 Deploy To Prod
-    needs: preparar-deploy
-    runs-on: self-hosted
-    if: github.ref == 'refs/heads/main'
+  image:
+    name: Publicar imagen
+    needs: verify
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/devel' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      backend: ${{ steps.name.outputs.image }}-backend@${{ steps.backend.outputs.digest }}
+      frontend: ${{ steps.name.outputs.image }}-frontend@${{ steps.frontend.outputs.digest }}
     steps:
-      - name: 📥 Checkout del código
-        uses: actions/checkout@v4
-
-      - name: ⚙️ Preparar variables de entorno (producción)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Nombre de imagen
+        id: name
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: echo "image=ghcr.io/${REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: backend
+        with:
+          context: ./backend
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.name.outputs.image }}-backend:${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=tableu-backend
+          cache-to: type=gha,mode=max,scope=tableu-backend
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: frontend
+        with:
+          context: ./frontend
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.name.outputs.image }}-frontend:${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=tableu-frontend
+          cache-to: type=gha,mode=max,scope=tableu-frontend
+      - name: Comprobar imágenes públicas
+        env:
+          BACKEND_IMAGE: ${{ steps.name.outputs.image }}-backend@${{ steps.backend.outputs.digest }}
+          FRONTEND_IMAGE: ${{ steps.name.outputs.image }}-frontend@${{ steps.frontend.outputs.digest }}
         run: |
-          echo "Copiando variables de entorno desde el host..."
-          cp ~/.env.tableu ./backend/.env
-          echo "Variables de entorno inyectadas exitosamente."
+          docker logout ghcr.io > /dev/null
+          for image in "$BACKEND_IMAGE" "$FRONTEND_IMAGE"; do
+            if ! docker pull "$image"; then
+              echo '::error::No se pudo descargar la imagen sin credenciales. Cambia los paquetes tableu-backend y tableu-frontend a Public en GitHub Packages y reejecuta el job; si ya son públicos, revisa la conexión a GHCR.'
+              exit 1
+            fi
+          done
+      - name: Probar frontend, API, adjuntos y WebSocket en contenedores
+        run: bash scripts/smoke-containers.sh
+        env:
+          BACKEND_IMAGE: ${{ steps.name.outputs.image }}-backend@${{ steps.backend.outputs.digest }}
+          FRONTEND_IMAGE: ${{ steps.name.outputs.image }}-frontend@${{ steps.frontend.outputs.digest }}
 
-      - name: 🚀 Desplegar Backend (Node.js Express - Puerto 3031)
-        run: |
-          echo "Desplegando servicio Backend (tableu-backend-prod) en puerto 3031..."
-          docker rm -f tableu-backend-prod || true
-          docker compose -p tableu-prod up -d --build --remove-orphans tableu-backend
-
-      - name: 🚀 Desplegar Frontend (React Vite Nginx - Puerto 3030)
-        run: |
-          echo "Desplegando servicio Frontend (tableu-frontend-prod) en puerto 3030..."
-          docker rm -f tableu-frontend-prod || true
-          docker compose -p tableu-prod up -d --build --remove-orphans tableu-frontend
-
-      - name: 🧹 Limpieza de imágenes huérfanas
-        run: |
-          echo "Limpiando imágenes Docker no utilizadas para liberar espacio..."
-          docker image prune -f
-          echo "¡Despliegue de TABLEU (Backend & Frontend) en producción completado con éxito!"
+  deploy:
+    name: Desplegar en K3s
+    needs: image
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/devel' || github.ref == 'refs/heads/main')
+    runs-on: [self-hosted, linux, x64, kinasis-deploy]
+    timeout-minutes: 20
+    # Serialize push and manual deployments to the same environment.
+    concurrency:
+      group: tableu-deploy-${{ github.ref_name }}
+      cancel-in-progress: false
+    environment:
+      name: ${{ github.ref == 'refs/heads/main' && 'tableu' || 'tableu-dev' }}
+      url: ${{ github.ref == 'refs/heads/main' && 'https://tableu.kinasisdev.com' || 'https://tableu-dev.kinasisdev.com' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5.2.0
+        with:
+          version: v1.37.2
+      - name: Aplicar y comprobar despliegue
+        run: bash scripts/deploy-k8s.sh
+        env:
+          DEPLOY_NAMESPACE: ${{ github.ref == 'refs/heads/main' && 'tableu' || 'tableu-dev' }}
+          BACKEND_IMAGE: ${{ needs.image.outputs.backend }}
+          FRONTEND_IMAGE: ${{ needs.image.outputs.frontend }}
+          RELEASE_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          MONGO_URI: ${{ secrets.MONGO_URI }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          DEFAULT_ADMIN_PASSWORD: ${{ secrets.DEFAULT_ADMIN_PASSWORD }}

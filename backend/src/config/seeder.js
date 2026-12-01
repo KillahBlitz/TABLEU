@@ -68,11 +68,17 @@ export const seedInitialAdmins = async () => {
     }
   ];
 
-  const defaultPassword = process.env.DEFAULT_ADMIN_PASSWORD || 'Admin123!';
+  const defaultPassword = process.env.DEFAULT_ADMIN_PASSWORD ||
+    (process.env.NODE_ENV === 'production' ? '' : 'Admin123!');
 
   for (const admin of initialAdmins) {
     const existing = await User.findOne({ email: admin.email });
     if (!existing) {
+      if (process.env.NODE_ENV === 'production' && defaultPassword.length < 12) {
+        const error = new Error('DEFAULT_ADMIN_PASSWORD requiere al menos 12 caracteres para crear administradores.');
+        error.code = 'ADMIN_PASSWORD_REQUIRED';
+        throw error;
+      }
       await User.create({
         ...admin,
         password: defaultPassword
@@ -93,4 +99,7 @@ const runSeederDirectly = async () => {
   }
 };
 
-runSeederDirectly();
+runSeederDirectly().catch((error) => {
+  console.error('Seeder failed:', error.name, 'code:', error.code ?? 'unavailable');
+  process.exit(1);
+});
