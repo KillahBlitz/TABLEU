@@ -17,3 +17,6 @@ Thumbs.db
 .system_generated/
 backend/uploads/*
 !backend/uploads/.gitkeep
+.deployment/
+*.kubeconfig
+__pycache__/

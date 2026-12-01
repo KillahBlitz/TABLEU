@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   tableu-backend:
     container_name: tableu-backend-prod
@@ -11,6 +9,8 @@ services:
       - ./backend/.env
     ports:
       - "3031:5001"
+    volumes:
+      - tableu-uploads:/app/uploads
     networks:
       - tableu-network
 
@@ -21,7 +21,7 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     ports:
-      - "3030:80"
+      - "3030:8080"
     depends_on:
       - tableu-backend
     networks:
@@ -30,3 +30,6 @@ services:
 networks:
   tableu-network:
     driver: bridge
+
+volumes:
+  tableu-uploads:
