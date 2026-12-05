@@ -1,0 +1,364 @@
+# Recursos del entorno. scripts/deploy-k8s.sh sustituye las imágenes y RELEASE_ID antes de aplicar.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tableu
+  labels:
+    kinasis.dev/environment: production
+    kinasis.dev/mongodb-access: 'true'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tableu-config
+  namespace: tableu
+data:
+  NODE_ENV: production
+  PORT: '5001'
+  MONGO_DB: tableu_db
+  JWT_EXPIRES_IN: 7d
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tableu-backend
+  namespace: tableu
+  labels:
+    app.kubernetes.io/name: tableu
+    app.kubernetes.io/component: backend
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 600
+  minReadySeconds: 5
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tableu
+      app.kubernetes.io/component: backend
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tableu
+        app.kubernetes.io/component: backend
+        kinasis.dev/mongodb-client: 'true'
+      annotations:
+        kinasis.dev/release: ${RELEASE_ID}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: backend
+        image: ${BACKEND_IMAGE}
+        ports:
+        - name: http
+          containerPort: 5001
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: '1'
+            memory: 1Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        startupProbe:
+          httpGet:
+            path: /api/health/live
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 2
+          failureThreshold: 30
+        livenessProbe:
+          httpGet:
+            path: /api/health/live
+            port: http
+          periodSeconds: 20
+          timeoutSeconds: 3
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /api/health/ready
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 8
+          failureThreshold: 3
+        volumeMounts:
+        - name: temporary
+          mountPath: /tmp
+        - name: uploads
+          mountPath: /app/uploads
+        envFrom:
+        - configMapRef:
+            name: tableu-config
+        - secretRef:
+            name: tableu-runtime
+      volumes:
+      - name: temporary
+        emptyDir:
+          sizeLimit: 512Mi
+      - name: uploads
+        persistentVolumeClaim:
+          claimName: tableu-uploads
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tableu-frontend
+  namespace: tableu
+  labels:
+    app.kubernetes.io/name: tableu
+    app.kubernetes.io/component: frontend
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 600
+  minReadySeconds: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tableu
+      app.kubernetes.io/component: frontend
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tableu
+        app.kubernetes.io/component: frontend
+      annotations:
+        kinasis.dev/release: ${RELEASE_ID}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: frontend
+        image: ${FRONTEND_IMAGE}
+        ports:
+        - name: http
+          containerPort: 8080
+        resources:
+          requests:
+            cpu: 25m
+            memory: 64Mi
+          limits:
+            cpu: 500m
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        startupProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 2
+          failureThreshold: 30
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 20
+          timeoutSeconds: 3
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 3
+        volumeMounts:
+        - name: temporary
+          mountPath: /tmp
+      volumes:
+      - name: temporary
+        emptyDir:
+          sizeLimit: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tableu-backend
+  namespace: tableu
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: tableu
+    app.kubernetes.io/component: backend
+  ports:
+  - name: http
+    port: 5001
+    targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tableu-frontend
+  namespace: tableu
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: tableu
+    app.kubernetes.io/component: frontend
+  ports:
+  - name: http
+    port: 8080
+    targetPort: http
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: tableu-uploads
+  namespace: tableu
+spec:
+  accessModes:
+  - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tableu-backend
+  namespace: tableu
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: tableu
+      app.kubernetes.io/component: backend
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: tableu
+          app.kubernetes.io/component: frontend
+    ports:
+    - protocol: TCP
+      port: 5001
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tableu-frontend
+  namespace: tableu
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: tableu
+      app.kubernetes.io/component: frontend
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: tableu-tunnel
+    ports:
+    - protocol: TCP
+      port: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: tableu
+  name: tableu-tunnel
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tableu-tunnel
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tableu-tunnel
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: cloudflared
+        image: cloudflare/cloudflared:2026.11.2
+        args:
+        - tunnel
+        - --no-autoupdate
+        - --protocol
+        - http2
+        - --metrics
+        - 0.0.0.0:2000
+        - run
+        - --token-file
+        - /etc/cloudflared/token
+        ports:
+        - name: metrics
+          containerPort: 2000
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 25m
+            memory: 64Mi
+          limits:
+            cpu: 250m
+            memory: 256Mi
+        livenessProbe:
+          tcpSocket:
+            port: metrics
+          initialDelaySeconds: 10
+          periodSeconds: 20
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: metrics
+          periodSeconds: 10
+        volumeMounts:
+        - name: token
+          mountPath: /etc/cloudflared
+          readOnly: true
+      volumes:
+      - name: token
+        secret:
+          secretName: tableu-tunnel
+          defaultMode: 288
