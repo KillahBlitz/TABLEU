@@ -6,7 +6,9 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "seed": "node src/config/seeder.js"
+    "seed": "node src/config/seeder.js",
+    "test:unit": "node --test tests/unit/*.test.js",
+    "test:integration": "node test_deployment.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

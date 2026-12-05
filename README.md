@@ -51,9 +51,15 @@ La API de datos requiere el encabezado `X-Workspace-Id`, además del token de se
 
 - `devel` → Environment/namespace `tableu-dev` → `https://tableu-dev.kinasisdev.com`.
 - `main` → Environment/namespace `tableu` → `https://tableu.kinasisdev.com`.
-- Manifiestos independientes en `k8s/devel` y `k8s/prod`.
+- Un único manifiesto por entorno: `k8s/devel/deployment.yaml` y `k8s/prod/deployment.yaml`.
 - Runner de TABLEU en `~/apps/tableu-setup/actions-runner`, como `kinasis-eye`, con accesos locales a K3s.
 - Tres secrets por entorno: `MONGO_URI`, `JWT_SECRET` y `DEFAULT_ADMIN_PASSWORD`.
 - Frontend y backend en imágenes GHCR públicas; adjuntos en un PVC por entorno y MongoDB en la infraestructura existente.
 
-El workflow valida con MongoDB temporal y prueba los contenedores antes de desplegar. La guía explica cómo registrar el runner, preparar los túneles, inicializar ambos entornos vacíos y publicar devel antes de main.
+En `devel`, las pruebas unitarias de frontend y backend corren en paralelo; también se comprueban integración con MongoDB temporal y compilación. Después se construyen y prueban las dos imágenes y se ejecuta **Deploy K8s to devel**. En `main` solo se ejecuta **Deploy K8s to prod**, reutilizando los mismos digests del último despliegue correcto de `devel`, sin repetir pruebas ni construir imágenes. Los pull requests solo ejecutan pruebas.
+
+Antes de promover por primera vez, completa un despliegue de `devel` con este nuevo workflow: crea el registro `tableu-release` que necesita producción. `main` debe tener el mismo contenido completo del repositorio que esa versión de `devel`. La [guía](GUIA_DESPLIEGUE.md#6-publicar-producción) explica cómo promover y qué hacer si las ramas divergen. Se conservan los runners, secretos, túneles y datos actuales.
+
+Actions termina cuando los pods de la aplicación están listos en Kubernetes. El dominio y Cloudflare se comprueban por separado; no se hacen peticiones al dominio público durante el despliegue.
+
+Pruebas unitarias: `npm run test:unit --prefix frontend` y `npm run test:unit --prefix backend`. Las pruebas de promoción se ejecutan con `python3 -B -m unittest discover -s tests/deploy -p "test_*.py"`; simulan Kubernetes sin acceder a los clústeres.
