@@ -17,6 +17,8 @@ import {
   paymentConfirmed,
   reviewFeedback,
   refreshBillingFeedback,
+  withoutCheckoutReturnParams,
+  needsBillingRefresh,
   canContinuePurchase,
   formatDate,
   money,
@@ -35,10 +37,12 @@ export const OwnerSpaces = () => {
   const [editing, setEditing] = useState(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [reviewingIds, setReviewingIds] = useState(new Set());
   const loadVersion = useRef(0);
   const actionVersion = useRef(0);
   const restartKeys = useRef({});
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const load = useCallback(async () => {
     const version = ++loadVersion.current;
@@ -53,38 +57,61 @@ export const OwnerSpaces = () => {
     return items;
   }, [refresh]);
   useEffect(() => {
+    const clean = withoutCheckoutReturnParams(params);
+    if (clean !== params.toString()) setParams(clean, { replace: true });
+  }, [params, setParams]);
+  useEffect(() => {
     let alive = true;
     const version = actionVersion.current;
-    load().catch((err) => {
-      if (alive && version === actionVersion.current) setFeedback({ ...billingFeedback(err, "load"), scope: "load" });
-    });
-    if (!params.get("subscription"))
-      return () => {
-        alive = false;
-      };
-    billingService.review(params.get("subscription"))
-      .then(async result => {
+    const initialize = async () => {
+      try {
+        const items = await load();
         if (!alive) return;
-        const items = await load().catch(() => []);
-        if (alive && version === actionVersion.current) setFeedback({
-          ...reviewFeedback(items.find(item => item._id === params.get("subscription")) || result.subscription),
-          scope: "review", subscriptionId: params.get("subscription")
-        });
-      })
-      .catch(err => { if (alive && version === actionVersion.current) setFeedback({ ...billingFeedback(err), scope: "review", subscriptionId: params.get("subscription") }); });
+        setLoading(false);
+        // Only account-owned IDs from the API may trigger a review. This also
+        // handles old return URLs containing a second '?' inside subscription.
+        const candidates = items.filter(needsBillingRefresh).slice(0, 5);
+        setReviewingIds(new Set(candidates.map(item => item._id)));
+        if (!candidates.length) return;
+        const results = await Promise.allSettled(candidates.map(candidate => billingService.review(candidate._id)));
+        if (!alive) return;
+        const updated = await load().catch(() => []);
+        if (alive) {
+          setReviewingIds(new Set());
+          if (version === actionVersion.current) {
+            const notices = results.map((result, index) => ({
+              ...(result.status === "fulfilled"
+                ? reviewFeedback(updated.find(item => item._id === candidates[index]._id) || result.value.subscription)
+                : billingFeedback(result.reason)),
+              scope: "review", subscriptionId: candidates[index]._id
+            })).map(notice => refreshBillingFeedback(notice, updated));
+            // A successful purchase must not hide another purchase's failure.
+            setFeedback(notices.find(item => item.kind === "error") || notices.find(item => item.kind === "info") || notices[0]);
+          }
+        }
+      } catch (err) {
+        if (alive && version === actionVersion.current) setFeedback({ ...billingFeedback(err, "load"), scope: "load" });
+      } finally { if (alive) setLoading(false); }
+    };
+    void initialize();
+    return () => { alive = false; };
+  }, [load]);
+  const hasPendingBilling = subscriptions.some(needsBillingRefresh);
+  useEffect(() => {
+    if (!hasPendingBilling) return;
     let attempts = 0;
+    let refreshing = false;
     const timer = setInterval(() => {
+      if (refreshing) return;
       if (++attempts >= 15) {
         clearInterval(timer);
         return;
       }
-      load().catch(() => {});
+      refreshing = true;
+      load().catch(() => {}).finally(() => { refreshing = false; });
     }, 8000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [load, params]);
+    return () => clearInterval(timer);
+  }, [load, hasPendingBilling]);
   const reload = async () => {
     setBusy(true);
     actionVersion.current++;
@@ -104,7 +131,7 @@ export const OwnerSpaces = () => {
       )
     )
       return;
-    return perform(() => billingService.cancel(subscription._id), "Renovación cancelada. Conservas el periodo pagado. No se genera un reembolso automático.", "cancel");
+    return perform(() => billingService.cancel(subscription._id), "Renovación cancelada. Conservas el periodo pagado.", "cancel", subscription._id);
   };
   const perform = async (operation, success, scope = "payment", subscriptionId) => {
     const version = ++actionVersion.current;
@@ -190,12 +217,11 @@ export const OwnerSpaces = () => {
           </Link>
         </div>
       </header>
-      {params.get("subscription") && !feedback && !subscriptions.some(item => item._id === params.get("subscription") && (paymentConfirmed(item) || item.status === "cancelled")) && (
+      {(loading || reviewingIds.size > 0) && !feedback && (
         <div className="notice-banner">
           <CreditCard size={19} />
           <span>
-            Estamos confirmando tu pago. Tu espacio aparecerá aquí cuando esté
-            listo. Si ya se descontó, no necesitas pagar de nuevo.
+            Actualizando el estado de tus espacios…
           </span>
         </div>
       )}
@@ -243,8 +269,7 @@ export const OwnerSpaces = () => {
                   <div>
                     <span>Suscripción</span>
                     <strong>
-                      {subscriptionLabels[subscription.status] ||
-                        subscription.status}
+                      {subscription.cancellationPending ? "Cancelación solicitada" : subscriptionLabels[subscription.status] || subscription.status}
                     </strong>
                   </div>
                   <div>
@@ -255,7 +280,7 @@ export const OwnerSpaces = () => {
                       )}
                     </strong>
                   </div>
-                  {subscription.status !== "cancelled" && (
+                  {subscription.status !== "cancelled" && !subscription.cancellationPending && (
                     <div>
                       <span>Próximo importe</span>
                       <strong>{money(subscription.nextAmount)} MXN</strong>
@@ -279,14 +304,13 @@ export const OwnerSpaces = () => {
               )}
               {subscription?.cancellationPending && (
                 <p className="space-access-note">
-                  La cancelación está en proceso de confirmación con Mercado
-                  Pago.
+                  Cancelación solicitada. Conservas el acceso hasta {formatDate(subscription.paidUntil || workspace.paidUntil)}. Estamos deteniendo las próximas renovaciones.
                 </p>
               )}
               {(subscription?.needsReview || subscription?.renewalNeedsAttention) && (
                 <p className="space-access-note">
                   {paymentConfirmed(subscription) ? "Tu pago está confirmado. Estamos revisando una actualización de la suscripción." : "Estamos revisando el pago de esta suscripción."}{" "}
-                  <button className="text-link" disabled={busy} onClick={() => perform(() => billingService.review(subscription._id), undefined, "review", subscription._id)}>Consultar estado</button>
+                  <button className="text-link" disabled={busy || reviewingIds.has(subscription._id)} onClick={() => perform(() => billingService.review(subscription._id), undefined, "review", subscription._id)}>Consultar estado</button>
                 </p>
               )}
               {workspace.trialUntil && (
@@ -337,7 +361,7 @@ export const OwnerSpaces = () => {
                   disabled={busy || subscription.cancellationPending}
                   onClick={() => cancel(subscription)}
                 >
-                  Cancelar renovación
+                  {subscription.cancellationPending ? "Cancelación solicitada" : "Cancelar renovación"}
                 </button>
               )}
               {subscription?.status === "cancelled" && workspace.status === "active" && (
@@ -362,10 +386,10 @@ export const OwnerSpaces = () => {
                 <h3>{purchase.workspaceName || purchase.workspace?.name}</h3>
                 <p>{purchaseLabel(purchase)}</p>
                 {purchase.renewalOf && <p className="saas-muted">Reactivación de un espacio existente.</p>}
-                {purchase.removalPending ? <p>Seguimos comprobando que Mercado Pago haya detenido los cobros.</p> : (
+                {purchase.removalPending ? <p>Estamos deteniendo las próximas renovaciones.</p> : (
                   <div className="space-actions">
-                    <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => perform(() => billingService.review(purchase._id), undefined, "review", purchase._id)}>Consultar estado</button>
-                    {canContinuePurchase(purchase) && <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => perform(() => billingService.retry(purchase._id))}>{purchase.checkoutUrl ? "Continuar pago" : "Reintentar pago"}</button>}
+                    <button className="btn btn-secondary btn-sm" disabled={busy || reviewingIds.has(purchase._id)} onClick={() => perform(() => billingService.review(purchase._id), undefined, "review", purchase._id)}>Consultar estado</button>
+                    {canContinuePurchase(purchase) && !reviewingIds.has(purchase._id) && <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => perform(() => billingService.retry(purchase._id))}>{purchase.checkoutUrl ? "Continuar pago" : "Reintentar pago"}</button>}
                     <button className="text-link muted-link" disabled={busy} onClick={() => {
                       if (window.confirm(`¿Descartar la compra de “${purchase.workspaceName}”? Se cancelarán futuros cobros. Si ya pagaste, esto no genera un reembolso automático; contacta a soporte para solicitarlo.`)) perform(() => billingService.discard(purchase._id), undefined, "delete");
                     }}>Descartar compra</button>
@@ -376,7 +400,7 @@ export const OwnerSpaces = () => {
           </div>
         </section>
       )}
-      {!managed.length && !pendingPurchases.length && (
+      {!loading && !managed.length && !pendingPurchases.length && (
         <div className="saas-empty">
           <Layers size={40} />
           <h2>El siguiente proyecto empieza con un espacio.</h2>

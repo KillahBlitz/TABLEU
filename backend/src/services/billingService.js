@@ -201,7 +201,9 @@ export function createBillingService({ client = createMercadoPagoClient(), now =
     try { remote = await mutateProvider(subscription, () => client.create({
       reason: `TABLEU · ${subscription.workspaceName} · ${subscription.plan === 'annual' ? 'anual' : 'mensual'}`,
       external_reference: String(subscription._id), payer_email: subscription.payerEmail,
-      back_url: `${client.config.origin}/espacios?subscription=${subscription._id}`,
+      // The provider appends its own query parameters. The account page resolves
+      // pending purchases from the authenticated API rather than the return URL.
+      back_url: `${client.config.origin}/espacios`,
       auto_recurring: { frequency: subscription.plan === 'annual' ? 12 : 1, frequency_type: 'months',
         transaction_amount: subscription.nextAmountCents / 100, currency_id: 'MXN' }, status: 'pending'
     }, String(subscription._id))); }

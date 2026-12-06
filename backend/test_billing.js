@@ -89,6 +89,7 @@ try {
   let purchase = await billing.checkout(winner, input);
   let subscription = await Subscription.findById(purchase.subscription._id);
   assert.equal(createCount, 1, 'Retry reuses one provider subscription');
+  assert.equal(remotes.get(subscription.providerId).back_url, 'https://tableu.example.test/espacios', 'Return URL leaves provider query parameters separate from account subscription IDs');
   assert.equal(await Workspace.countDocuments({ _id: subscription.workspaceId }), 0, 'Checkout does not provision a workspace');
   assert.equal(await Workspace.findById(subscription.workspaceId), null);
   assert.equal((await Coupon.findOne({ code: 'ONLY10' })).usedBy.length, 0, 'Starting checkout is not a completed use');

@@ -129,7 +129,7 @@ export const AcquirePage = () => {
         requestId: requestKey.current.value,
       });
       if (result.checkoutUrl) window.location.assign(paymentUrl(result.checkoutUrl));
-      else navigate(`/espacios?subscription=${encodeURIComponent(result.subscription._id)}`);
+      else navigate("/espacios");
     } catch (err) {
       const feedback = billingFeedback(err);
       if (feedback.kind === "info") setPaymentNotice(feedback.message);

@@ -1,16 +1,26 @@
 import api from "./api";
+const subscriptionPath = id => `/billing/subscriptions/${encodeURIComponent(String(id))}`;
 export const billingService = {
   catalog: () => api.get("/billing/catalog", { skipRefresh: true }),
   quote: (body) => api.post("/billing/quote", body),
   checkout: (body) => api.post("/billing/checkout", body),
   subscriptions: () => api.get("/billing/subscriptions"),
-  cancel: (id) => api.post(`/billing/subscriptions/${id}/cancel`, {}),
-  review: (id) => api.post(`/billing/subscriptions/${id}/review`, {}),
-  retry: (id) => api.post(`/billing/subscriptions/${id}/retry`, {}),
-  restart: (id, requestId) => api.post(`/billing/subscriptions/${id}/restart`, { requestId }),
-  discard: (id) => api.delete(`/billing/subscriptions/${id}`),
+  cancel: (id) => api.post(`${subscriptionPath(id)}/cancel`, {}),
+  review: (id) => api.post(`${subscriptionPath(id)}/review`, {}),
+  retry: (id) => api.post(`${subscriptionPath(id)}/retry`, {}),
+  restart: (id, requestId) => api.post(`${subscriptionPath(id)}/restart`, { requestId }),
+  discard: (id) => api.delete(subscriptionPath(id)),
   deleteWorkspace: (id) => api.delete(`/workspaces/${id}`),
 };
+// Return parameters are only navigation hints, never identifiers to call the API with.
+export const withoutCheckoutReturnParams = search => {
+  const params = new URLSearchParams(search);
+  for (const key of ["subscription", "preapproval_id", "payment_id", "collection_id", "collection_status", "status", "external_reference", "merchant_order_id", "preference_id", "site_id", "processing_mode", "merchant_account_id"]) params.delete(key);
+  return params.toString();
+};
+export const needsBillingRefresh = subscription => Boolean(subscription.cancellationPending || subscription.removalPending ||
+  (!subscription.workspaceDeleted && subscription.status !== "cancelled" && subscription.paymentState !== "failed" &&
+    (subscription.renewalNeedsAttention || subscription.needsReview || subscription.purchasePending)));
 export const money = (value) =>
   new Intl.NumberFormat("es-MX", {
     style: "currency",
@@ -77,12 +87,12 @@ export const billingErrorMessage = error => billingFeedback(error).message;
 export const paymentConfirmed = purchase => purchase?.paymentState === "confirmed" ||
   (purchase?.paymentState == null && purchase?.paidCycles > 0);
 export const reviewFeedback = (purchase) => {
-  if (purchase?.cancellationPending) return { kind: "info", message: "La cancelación está en proceso. Seguiremos comprobándola; no genera un reembolso automático." };
+  if (purchase?.paymentState === "refunded") return { kind: "info", message: "El proveedor informa una devolución de este pago. Contacta a soporte si necesitas aclararla." };
+  if (purchase?.cancellationPending) return { kind: "info", message: "Cancelación solicitada. Conservas tu periodo pagado; estamos deteniendo las próximas renovaciones." };
+  if (purchase?.status === "cancelled") return { kind: "success", message: "Renovación cancelada. No habrá nuevas renovaciones y conservas el periodo ya pagado." };
   if (paymentConfirmed(purchase)) return { kind: purchase.renewalNeedsAttention ? "info" : "success", message: purchase.renewalNeedsAttention
     ? "Tu pago está confirmado. Hay una actualización pendiente de la suscripción; tu periodo pagado se conserva."
     : "Tu pago está confirmado. El periodo pagado está registrado en tu espacio." };
-  if (purchase?.paymentState === "refunded") return { kind: "info", message: "El proveedor informa una devolución de este pago. Contacta a soporte si necesitas aclararla." };
-  if (purchase?.status === "cancelled") return { kind: "info", message: "La suscripción está cancelada. Cancelar no genera un reembolso automático." };
   if (purchase?.paymentState === "failed") return { kind: "error", message: "No se pudo iniciar el pago. Puedes reintentarlo o contactar a soporte." };
   return { kind: "info", message: purchase?.needsReview
     ? "Necesitamos revisar este pago. Si ya se descontó, no vuelvas a pagar; contacta a soporte."
@@ -91,8 +101,8 @@ export const reviewFeedback = (purchase) => {
 export const refreshBillingFeedback = (feedback, subscriptions) => {
   if (!feedback || feedback.scope === "load") return null;
   const subscription = subscriptions.find(item => item._id === feedback.subscriptionId);
-  if (feedback.scope === "review" && subscription && (paymentConfirmed(subscription) || subscription.status === "cancelled")) {
-    return { ...reviewFeedback(subscription), scope: "review", subscriptionId: subscription._id };
+  if (["review", "cancel"].includes(feedback.scope) && subscription && (paymentConfirmed(subscription) || subscription.status === "cancelled")) {
+    return { ...reviewFeedback(subscription), scope: feedback.scope, subscriptionId: subscription._id };
   }
   return feedback;
 };
