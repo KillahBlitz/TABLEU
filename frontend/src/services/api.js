@@ -18,18 +18,78 @@ const getUploadBase = () => {
 };
 export const UPLOAD_BASE = getUploadBase();
 
+const responseError = (response, data) => {
+  const unavailable = [502, 503, 504].includes(response.status);
+  const error = new Error(
+    data.message ||
+      (unavailable
+        ? "TABLEU no está disponible temporalmente. Inténtalo de nuevo en unos momentos."
+        : response.status === 401
+          ? "Tu sesión terminó. Inicia sesión nuevamente."
+          : "No se pudo completar la solicitud."),
+  );
+  error.status = response.status;
+  error.data = data;
+  return error;
+};
+
+// Bound identity checks, including reading the response body. Other operations
+// retain their existing limits (uploads and checkout can take longer).
+const fetchJson = async (endpoint, config, timeoutMs = 0) => {
+  const controller = new AbortController();
+  const cancel = () => controller.abort(config.signal.reason);
+  if (config.signal?.aborted) cancel();
+  else config.signal?.addEventListener("abort", cancel, { once: true });
+  let timedOut = false;
+  const timer = timeoutMs > 0 ? setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs) : null;
+  try {
+    controller.signal.throwIfAborted();
+    const response = await fetch(`${API_BASE}${endpoint}`, {
+      ...config,
+      signal: controller.signal,
+    });
+    let data;
+    try {
+      data = await response.json();
+    } catch (error) {
+      // Gateways can return HTML. Cancellation must still reject the request.
+      if (!(error instanceof SyntaxError)) throw error;
+      data = {};
+    }
+    controller.signal.throwIfAborted();
+    return { response, data };
+  } catch (error) {
+    if (timedOut) {
+      const timeout = new Error("TABLEU está tardando demasiado en responder. Inténtalo de nuevo.");
+      timeout.code = "REQUEST_TIMEOUT";
+      throw timeout;
+    }
+    if (!controller.signal.aborted && error instanceof TypeError) {
+      const connection = new Error("No se pudo conectar con TABLEU. Revisa tu conexión e inténtalo de nuevo.");
+      connection.code = "NETWORK_ERROR";
+      throw connection;
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    config.signal?.removeEventListener("abort", cancel);
+  }
+};
+
 // The browser keeps access/refresh cookies HttpOnly; JavaScript never stores JWTs.
 export const refreshSession = () => {
   if (!refreshPromise) {
-    refreshPromise = fetch(`${API_BASE}/auth/refresh`, {
+    refreshPromise = fetchJson("/auth/refresh", {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
       body: "{}",
-    })
-      .then((response) => {
-        if (!response.ok)
-          throw new Error("Tu sesión terminó. Inicia sesión nuevamente.");
+    }, 10000)
+      .then(({ response, data }) => {
+        if (!response.ok) throw responseError(response, data);
         return response;
       })
       .finally(() => {
@@ -56,20 +116,25 @@ export const request = async (endpoint, options = {}) => {
   delete config.isFormData;
   delete config.workspaceId;
   delete config.skipRefresh;
-  let response = await fetch(`${API_BASE}${endpoint}`, config);
+  delete config.timeoutMs;
+  let { response, data } = await fetchJson(endpoint, config, options.timeoutMs);
   const sessionEndpoint =
     /^\/auth\/(login|register|register-owner|refresh|logout|forgot-password|reset-password)(?:\?|$)/.test(
       endpoint,
     );
   if (response.status === 401 && !options.skipRefresh && !sessionEndpoint) {
+    let refreshed = false;
     try {
       await refreshSession();
-      response = await fetch(`${API_BASE}${endpoint}`, config);
-    } catch {
-      // The original 401 below expires the local session once.
+      refreshed = true;
+    } catch (error) {
+      // A gateway/network failure says nothing about whether the session is valid.
+      if (error.status !== 401) throw error;
     }
+    config.signal?.throwIfAborted();
+    if (refreshed)
+      ({ response, data } = await fetchJson(endpoint, config, options.timeoutMs));
   }
-  const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     if (
       [
@@ -84,12 +149,7 @@ export const request = async (endpoint, options = {}) => {
     }
     if (response.status === 401 && !sessionEndpoint)
       window.dispatchEvent(new Event("tableu:session-ended"));
-    const error = new Error(
-      data.message || "No se pudo completar la solicitud.",
-    );
-    error.status = response.status;
-    error.data = data;
-    throw error;
+    throw responseError(response, data);
   }
   return data;
 };

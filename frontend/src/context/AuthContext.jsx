@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import { authService } from "../services/authService";
@@ -12,6 +13,10 @@ const AuthContext = createContext(null);
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [sessionError, setSessionError] = useState("");
+  const [sessionAttempt, setSessionAttempt] = useState(0);
+  const initialRequest = useRef(null);
+  const retrySession = useCallback(() => setSessionAttempt((value) => value + 1), []);
   const refreshIdentity = useCallback(async () => {
     const data = await authService.getMe();
     setUser(data.user);
@@ -20,29 +25,41 @@ export const AuthProvider = ({ children }) => {
 
   useEffect(() => {
     let alive = true;
+    const controller = new AbortController();
+    initialRequest.current = controller;
+    setLoading(true);
+    setSessionError("");
     // Remove tokens left by the previous application version.
-    localStorage.removeItem("tableu_token");
+    try {
+      localStorage.removeItem("tableu_token");
+    } catch {
+      // Cookie authentication still works if browser storage is blocked.
+    }
     authService
-      .getMe()
+      .getMe({ signal: controller.signal })
       .then((data) => {
-        if (alive) setUser(data.user);
+        if (alive && !controller.signal.aborted) setUser(data.user);
       })
-      .catch(() => {
-        if (alive) setUser(null);
+      .catch((error) => {
+        if (!alive || controller.signal.aborted) return;
+        if (error.status === 401) setUser(null);
+        else setSessionError(error.message);
       })
       .finally(() => {
-        if (alive) setLoading(false);
+        if (alive && !controller.signal.aborted) setLoading(false);
       });
     const expired = () => {
       setUser(null);
+      setSessionError("");
       disconnectSitemapSocket();
     };
     window.addEventListener("tableu:session-ended", expired);
     return () => {
       alive = false;
+      controller.abort();
       window.removeEventListener("tableu:session-ended", expired);
     };
-  }, []);
+  }, [sessionAttempt]);
 
   useEffect(() => {
     if (!user?._id) return;
@@ -69,7 +86,10 @@ export const AuthProvider = ({ children }) => {
 
   const authenticate = async (operation) => {
     const data = await operation;
+    initialRequest.current?.abort();
     setUser(data.user);
+    setSessionError("");
+    setLoading(false);
     return data.user;
   };
   const login = (email, password) =>
@@ -83,8 +103,11 @@ export const AuthProvider = ({ children }) => {
   const becomeOwner = () => authenticate(authService.becomeOwner());
   const logout = async () => {
     await authService.logout();
+    initialRequest.current?.abort();
     disconnectSitemapSocket();
     setUser(null);
+    setSessionError("");
+    setLoading(false);
   };
   const isSuperAdmin = user?.role === "superAdmin";
   const isOwner = user?.role === "owner";
@@ -93,6 +116,8 @@ export const AuthProvider = ({ children }) => {
       value={{
         user,
         loading,
+        sessionError,
+        retrySession,
         login,
         register,
         registerOwner,

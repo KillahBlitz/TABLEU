@@ -17,10 +17,11 @@ import {
   paymentUrl,
 } from "../../services/billingService";
 import { PlanDetails } from "./HomePage";
+import { SessionUnavailable } from "../common/SessionUnavailable";
 
 export const AcquirePage = () => {
   const [params] = useSearchParams();
-  const { user, loading, registerOwner, becomeOwner, isOwner, isSuperAdmin } =
+  const { user, loading, sessionError, retrySession, registerOwner, becomeOwner, isOwner, isSuperAdmin } =
     useAuth();
   const [step, setStep] = useState(1);
   const [catalog, setCatalog] = useState(null);
@@ -185,6 +186,8 @@ export const AcquirePage = () => {
         </ol>
         {loading ? (
           <p role="status">Cargando tu cuenta…</p>
+        ) : sessionError ? (
+          <SessionUnavailable message={sessionError} onRetry={retrySession} />
         ) : (
           <>
             {step === 1 && (

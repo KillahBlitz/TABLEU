@@ -4,6 +4,7 @@ import { useAuth } from "../../context/AuthContext";
 import { useWorkspace } from "../../context/WorkspaceContext";
 import { workspaceAccessMessage } from "../../services/workspaceAccess";
 import { ShieldAlert } from "lucide-react";
+import { SessionUnavailable } from "./SessionUnavailable";
 
 export const ProtectedRoute = ({
   children,
@@ -12,12 +13,18 @@ export const ProtectedRoute = ({
   superOnly = false,
   requireWorkspace = true,
 }) => {
-  const { user, loading, isSuperAdmin, isOwner } = useAuth();
+  const { user, loading, sessionError, retrySession, isSuperAdmin, isOwner } = useAuth();
   const workspace = useWorkspace();
   if (loading)
     return (
       <div className="workspace-empty" role="status">
         Cargando TABLEU…
+      </div>
+    );
+  if (sessionError)
+    return (
+      <div className="workspace-empty">
+        <SessionUnavailable message={sessionError} onRetry={retrySession} />
       </div>
     );
   if (!user) return <Navigate to="/login" replace />;

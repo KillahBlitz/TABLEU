@@ -4,7 +4,7 @@ export const authService = {
   register: (data) => api.post("/auth/register", data),
   registerOwner: (data) => api.post("/auth/register-owner", data),
   becomeOwner: () => api.post("/auth/become-owner", {}),
-  getMe: () => api.get("/auth/me"),
+  getMe: (options = {}) => api.get("/auth/me", { ...options, timeoutMs: 10000 }),
   logout: () => api.post("/auth/logout", {}),
   forgotPassword: (email) => api.post("/auth/forgot-password", { email }),
   resetPassword: (data) => api.post("/auth/reset-password", data),
