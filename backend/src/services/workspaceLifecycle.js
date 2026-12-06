@@ -9,6 +9,7 @@ import Sitemap from '../models/Sitemap.js';
 import Attendance from '../models/Attendance.js';
 import Upload from '../models/Upload.js';
 import Invitation from '../models/Invitation.js';
+import Role from '../models/Role.js';
 import { getIO } from '../socket.js';
 
 // Pending purchases belong in billing, including legacy workspaces created before payment.
@@ -26,6 +27,6 @@ export async function purgeWorkspace(id) {
       if (error.code !== 'ENOENT') throw error;
     });
   }
-  for (const Model of [Story, Epic, Sprint, Sitemap, Attendance, Upload, Invitation]) await Model.deleteMany(filter);
+  for (const Model of [Story, Epic, Sprint, Sitemap, Attendance, Upload, Invitation, Role]) await Model.deleteMany(filter);
   await Workspace.deleteOne({ _id: workspace._id });
 }

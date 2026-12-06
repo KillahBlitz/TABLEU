@@ -9,6 +9,7 @@ export const PublicHeader = () => {
     <header className="public-header">
       <Brand />
       <nav aria-label="Navegación principal">
+        <Link className="public-login" to="/soporte">Soporte</Link>
         <Link className="public-login" to={user ? "/kanban" : "/login"}>
           {user ? "Entrar a TABLEU" : "Iniciar sesión"}
         </Link>
@@ -24,5 +25,6 @@ export const PublicFooter = () => (
     <Brand compact />
     <p>El espacio donde las ideas se convierten en trabajo terminado.</p>
     <span>TABLEU · Kinasis</span>
+    <Link to="/soporte">Contactar a soporte</Link>
   </footer>
 );

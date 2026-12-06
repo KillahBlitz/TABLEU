@@ -1,4 +1,18 @@
 /* TABLEU keeps the dark surfaces and cyan accents used by the workspace. */
+.support-page { max-width: 980px; margin: 48px auto 72px; }
+.support-page > h1 { font-size: clamp(32px, 5vw, 54px); margin: 16px 0 32px; }
+.support-panel { margin-top: 32px; padding: 28px; border: 1px solid var(--border-color, #303536); border-radius: 18px; background: #191d1e; }
+.support-panel h2 { font-size: 20px; margin: 12px 0; }
+.support-panel p, .support-questions p { color: var(--text-secondary); line-height: 1.7; }
+.support-panel > div > svg { color: var(--accent-todo); }
+.support-contacts { display: flex; flex-wrap: wrap; gap: 16px 28px; margin: 20px 0; }
+.support-contacts a { display: inline-flex; align-items: center; gap: 8px; color: var(--accent-todo); overflow-wrap: anywhere; }
+.support-contacts svg { flex-shrink: 0; }
+.support-questions { display: grid; gap: 24px; margin: 36px 0; }
+.support-questions article { border-bottom: 1px solid #303536; padding-bottom: 20px; }
+.support-questions h2 { font-size: 21px; }
+.acquire-card .support-panel { padding: 20px; }
+@media (max-width: 600px) { .support-panel { padding: 20px; } .support-contacts { flex-direction: column; font-size: 14px; } }
 :root {
   color-scheme: dark;
 }

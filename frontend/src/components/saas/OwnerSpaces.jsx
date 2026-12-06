@@ -13,7 +13,10 @@ import { useAuth } from "../../context/AuthContext";
 import { useWorkspace } from "../../context/WorkspaceContext";
 import {
   billingService,
-  billingErrorMessage,
+  billingFeedback,
+  paymentConfirmed,
+  reviewFeedback,
+  refreshBillingFeedback,
   canContinuePurchase,
   formatDate,
   money,
@@ -23,6 +26,7 @@ import {
 } from "../../services/billingService";
 import { workspaceAccessMessage } from "../../services/workspaceAccess";
 import { WorkspaceTeam } from "./WorkspaceTeam";
+import { SupportPanel } from "./SupportPage";
 
 export const OwnerSpaces = () => {
   const { user, isSuperAdmin } = useAuth();
@@ -30,30 +34,44 @@ export const OwnerSpaces = () => {
   const [subscriptions, setSubscriptions] = useState([]);
   const [editing, setEditing] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [feedback, setFeedback] = useState(null);
+  const loadVersion = useRef(0);
+  const actionVersion = useRef(0);
   const restartKeys = useRef({});
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const load = useCallback(async () => {
+    const version = ++loadVersion.current;
     const [items] = await Promise.all([
       billingService.subscriptions(),
       refresh(),
     ]);
-    setSubscriptions(items);
+    if (version === loadVersion.current) {
+      setSubscriptions(items);
+      setFeedback(current => refreshBillingFeedback(current, items));
+    }
+    return items;
   }, [refresh]);
   useEffect(() => {
     let alive = true;
+    const version = actionVersion.current;
     load().catch((err) => {
-      if (alive) setError(billingErrorMessage(err));
+      if (alive && version === actionVersion.current) setFeedback({ ...billingFeedback(err, "load"), scope: "load" });
     });
     if (!params.get("subscription"))
       return () => {
         alive = false;
       };
     billingService.review(params.get("subscription"))
-      .then(() => { if (alive) return load(); })
-      .catch(err => { if (alive) setError(billingErrorMessage(err)); });
+      .then(async result => {
+        if (!alive) return;
+        const items = await load().catch(() => []);
+        if (alive && version === actionVersion.current) setFeedback({
+          ...reviewFeedback(items.find(item => item._id === params.get("subscription")) || result.subscription),
+          scope: "review", subscriptionId: params.get("subscription")
+        });
+      })
+      .catch(err => { if (alive && version === actionVersion.current) setFeedback({ ...billingFeedback(err), scope: "review", subscriptionId: params.get("subscription") }); });
     let attempts = 0;
     const timer = setInterval(() => {
       if (++attempts >= 15) {
@@ -69,11 +87,12 @@ export const OwnerSpaces = () => {
   }, [load, params]);
   const reload = async () => {
     setBusy(true);
-    setError("");
+    actionVersion.current++;
+    setFeedback(null);
     try {
       await load();
     } catch (err) {
-      setError(billingErrorMessage(err));
+      setFeedback({ ...billingFeedback(err, "load"), scope: "load" });
     } finally {
       setBusy(false);
     }
@@ -81,53 +100,44 @@ export const OwnerSpaces = () => {
   const cancel = async (subscription) => {
     if (
       !window.confirm(
-        `¿Cancelar la siguiente renovación de “${subscription.workspace?.name || "este espacio"}”? Conservarás el periodo ya pagado. Podrás reactivar la renovación con una nueva autorización de pago y las tarifas iniciales del plan.`,
+        `¿Cancelar la siguiente renovación de “${subscription.workspace?.name || "este espacio"}”? Conservarás el periodo ya pagado. No se genera un reembolso automático; las solicitudes se revisan con soporte. Reactivar requiere un nuevo pago de ${subscription.plan === "annual" ? "$1,200 MXN" : "$150 MXN"}.`,
       )
     )
       return;
-    setBusy(true);
-    setError("");
-    try {
-      await billingService.cancel(subscription._id);
-      await load();
-      setNotice(
-        "Renovación cancelada. Conservas el periodo ya pagado y puedes reactivarla desde este espacio.",
-      );
-    } catch (err) {
-      setError(billingErrorMessage(err));
-    } finally {
-      setBusy(false);
-    }
+    return perform(() => billingService.cancel(subscription._id), "Renovación cancelada. Conservas el periodo pagado. No se genera un reembolso automático.", "cancel");
   };
-  const perform = async (operation, success) => {
+  const perform = async (operation, success, scope = "payment", subscriptionId) => {
+    const version = ++actionVersion.current;
     setBusy(true);
-    setError("");
-    setNotice("");
+    setFeedback(null);
     try {
       const result = await operation();
+      if (result.subscription) setSubscriptions(items => [result.subscription, ...items.filter(item => item._id !== result.subscription._id)]);
       if (result.checkoutUrl) window.location.assign(paymentUrl(result.checkoutUrl));
       else {
-        await load();
-        setNotice(result.message || success || (result.subscription?.paidCycles
-          ? "Tu pago está confirmado. Ya puedes entrar a tu espacio."
-          : result.subscription?.purchasePending
-            ? "Estamos confirmando tu pago. Si ya se descontó, no necesitas pagar de nuevo."
-            : "Estado actualizado."));
+        // The action has already succeeded. A failed refresh must not describe it as a failed payment.
+        let items;
+        try { items = await load(); } catch {}
+        if (version === actionVersion.current) setFeedback({ ...(result.message
+          ? { kind: result.pending ? "info" : "success", message: result.message }
+          : result.pending || scope === "review" || !success
+            ? reviewFeedback(items?.find(item => item._id === result.subscription?._id) || result.subscription)
+            : { kind: "success", message: success }), scope, subscriptionId });
       }
     } catch (err) {
-      setError(billingErrorMessage(err));
+      if (version === actionVersion.current) setFeedback({ ...billingFeedback(err, scope === "review" ? "payment" : scope), scope, subscriptionId });
       await load().catch(() => {});
     } finally {
       setBusy(false);
     }
   };
   const removeSpace = workspace => {
-    if (!window.confirm(`¿Eliminar “${workspace.name}” y todos sus tableros, tareas y archivos? Esta acción no se puede deshacer. También se cancelarán sus próximas renovaciones; no se solicita un reembolso del periodo pagado.`)) return;
-    return perform(() => billingService.deleteWorkspace(workspace._id));
+    if (!window.confirm(`¿Eliminar permanentemente “${workspace.name}” y todos sus tableros, tareas, mapas y archivos? No se podrá recuperar, tampoco mediante soporte. Se cancelarán las próximas renovaciones. Eliminar no genera un reembolso automático.`)) return;
+    return perform(() => billingService.deleteWorkspace(workspace._id), undefined, "delete");
   };
   const restart = subscription => {
     const price = subscription.plan === "annual" ? "$1,200 MXN cada año" : "$150 el primer mes, $130 el segundo, $110 el tercero y $100 mensuales desde el cuarto";
-    if (!window.confirm(`¿Reactivar la renovación de “${subscription.workspace?.name}”? Autorizarás una nueva suscripción de ${price}. Se conserva el tiempo que ya pagaste. Continuarás en Mercado Pago para autorizar los cobros automáticos.`)) return;
+    if (!window.confirm(`¿Reactivar la renovación de “${subscription.workspace?.name}”? Debes realizar un nuevo pago: ${price}. La renovación se reactivará solo cuando se confirme ese pago. Se conserva el tiempo ya pagado.`)) return;
     const key = `tableu_restart_${subscription._id}`;
     try { restartKeys.current[key] ||= sessionStorage.getItem(key); } catch {}
     restartKeys.current[key] ||= crypto.randomUUID();
@@ -144,7 +154,8 @@ export const OwnerSpaces = () => {
       }
     });
   };
-  const pendingPurchases = subscriptions.filter(item => item.purchasePending || item.removalPending);
+  const pendingPurchases = subscriptions.filter(item => !item.workspaceDeleted && (item.purchasePending || item.removalPending));
+  const pendingCancellations = subscriptions.filter(item => item.workspaceDeleted && item.removalPending);
   const managed = workspaces.filter(
     (workspace) =>
       isSuperAdmin ||
@@ -179,7 +190,7 @@ export const OwnerSpaces = () => {
           </Link>
         </div>
       </header>
-      {params.get("subscription") && !error && !subscriptions.some(item => item._id === params.get("subscription") && item.paidCycles > 0) && (
+      {params.get("subscription") && !feedback && !subscriptions.some(item => item._id === params.get("subscription") && (paymentConfirmed(item) || item.status === "cancelled")) && (
         <div className="notice-banner">
           <CreditCard size={19} />
           <span>
@@ -188,16 +199,13 @@ export const OwnerSpaces = () => {
           </span>
         </div>
       )}
-      {error && (
-        <p className="auth-error" role="alert">
-          {error}
+      {feedback && (
+        <p className={feedback.kind === "error" ? "auth-error" : `notice-banner ${feedback.kind === "success" ? "success" : ""}`} role={feedback.kind === "error" ? "alert" : "status"}>
+          {feedback.message}
+          {feedback.kind !== "success" && <> <Link to="/soporte">Contactar a soporte</Link></>}
         </p>
       )}
-      {notice && (
-        <p className="notice-banner success" role="status">
-          {notice}
-        </p>
-      )}
+      {pendingCancellations.length > 0 && <p className="notice-banner" role="status">Los espacios eliminados ya no se pueden recuperar. Seguimos confirmando la cancelación de sus próximos cobros.</p>}
       <div className="owned-spaces">
         {managed.map((workspace) => {
           const subscription = subscriptions.find(
@@ -275,10 +283,10 @@ export const OwnerSpaces = () => {
                   Pago.
                 </p>
               )}
-              {subscription?.needsReview && (
+              {(subscription?.needsReview || subscription?.renewalNeedsAttention) && (
                 <p className="space-access-note">
-                  La suscripción requiere revisión. Actualiza el estado antes de
-                  intentar otro pago.
+                  {paymentConfirmed(subscription) ? "Tu pago está confirmado. Estamos revisando una actualización de la suscripción." : "Estamos revisando el pago de esta suscripción."}{" "}
+                  <button className="text-link" disabled={busy} onClick={() => perform(() => billingService.review(subscription._id), undefined, "review", subscription._id)}>Consultar estado</button>
                 </p>
               )}
               {workspace.trialUntil && (
@@ -316,7 +324,7 @@ export const OwnerSpaces = () => {
                           paymentUrl(subscription.checkoutUrl),
                         );
                       } catch (err) {
-                        setError(billingErrorMessage(err));
+                        setFeedback(billingFeedback(err));
                       }
                     }}
                   >
@@ -356,10 +364,10 @@ export const OwnerSpaces = () => {
                 {purchase.renewalOf && <p className="saas-muted">Reactivación de un espacio existente.</p>}
                 {purchase.removalPending ? <p>Seguimos comprobando que Mercado Pago haya detenido los cobros.</p> : (
                   <div className="space-actions">
-                    <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => perform(() => billingService.review(purchase._id))}>Consultar estado</button>
+                    <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => perform(() => billingService.review(purchase._id), undefined, "review", purchase._id)}>Consultar estado</button>
                     {canContinuePurchase(purchase) && <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => perform(() => billingService.retry(purchase._id))}>{purchase.checkoutUrl ? "Continuar pago" : "Reintentar pago"}</button>}
                     <button className="text-link muted-link" disabled={busy} onClick={() => {
-                      if (window.confirm(`¿Descartar la compra de “${purchase.workspaceName}”? Se cancelará cualquier suscripción asociada a este intento.`)) perform(() => billingService.discard(purchase._id));
+                      if (window.confirm(`¿Descartar la compra de “${purchase.workspaceName}”? Se cancelarán futuros cobros. Si ya pagaste, esto no genera un reembolso automático; contacta a soporte para solicitarlo.`)) perform(() => billingService.discard(purchase._id), undefined, "delete");
                     }}>Descartar compra</button>
                   </div>
                 )}
@@ -382,6 +390,7 @@ export const OwnerSpaces = () => {
           </Link>
         </div>
       )}
+      <SupportPanel />
       {editing && (
         <WorkspaceTeam
           key={editing._id}

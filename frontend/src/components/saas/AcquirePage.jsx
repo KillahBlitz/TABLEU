@@ -13,12 +13,13 @@ import {
 import { useAuth } from "../../context/AuthContext";
 import {
   billingService,
-  billingErrorMessage,
+  billingFeedback,
   money,
   paymentUrl,
 } from "../../services/billingService";
 import { PlanDetails } from "./HomePage";
 import { SessionUnavailable } from "../common/SessionUnavailable";
+import { SupportPanel } from "./SupportPage";
 
 export const AcquirePage = () => {
   const [params] = useSearchParams();
@@ -42,6 +43,7 @@ export const AcquirePage = () => {
   const [quoteAttempt, setQuoteAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [paymentNotice, setPaymentNotice] = useState("");
   const [consent, setConsent] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const requestKey = useRef({ signature: "", value: "" });
@@ -97,6 +99,7 @@ export const AcquirePage = () => {
     if (!quote || !consent || confirming) return;
     setBusy(true);
     setError("");
+    setPaymentNotice("");
     const signature = JSON.stringify({
       name: spaceName.trim(),
       plan,
@@ -128,8 +131,14 @@ export const AcquirePage = () => {
       if (result.checkoutUrl) window.location.assign(paymentUrl(result.checkoutUrl));
       else navigate(`/espacios?subscription=${encodeURIComponent(result.subscription._id)}`);
     } catch (err) {
-      setError(billingErrorMessage(err));
-      setConfirming(["CHECKOUT_CONFIRMING", "PROVIDER_TIMEOUT", "PROVIDER_NETWORK", "PROVIDER_RESPONSE"].includes(err.data?.code));
+      const feedback = billingFeedback(err);
+      if (feedback.kind === "info") setPaymentNotice(feedback.message);
+      else setError(feedback.message);
+      setConfirming(feedback.kind === "info" || err.data?.code === "PROVIDER_RESPONSE" || err.status >= 500);
+      if (err.data?.code === "CHECKOUT_CANCELLED") {
+        requestKey.current = { signature: "", value: "" };
+        try { sessionStorage.removeItem(`tableu_checkout_${user._id}`); } catch {}
+      }
       setBusy(false);
     }
   };
@@ -468,7 +477,7 @@ export const AcquirePage = () => {
                   <span>
                     Autorizo la renovación automática según los importes de este
                     plan. Puedo cancelar la siguiente renovación desde Mis
-                    espacios.
+                    espacios. Cancelar no genera un reembolso automático.
                   </span>
                 </label>
                 <button
@@ -490,6 +499,7 @@ export const AcquirePage = () => {
                   <CreditCard size={14} /> Completa el pago en Mercado Pago.
                   TABLEU no recibe los datos de tu tarjeta.
                 </p>
+                <p className="saas-muted">Las solicitudes de reembolso se atienden mediante <Link to="/soporte">soporte</Link>. Al reactivar una suscripción cancelada, se requiere un nuevo pago con las tarifas iniciales del plan.</p>
               </>
             )}
             {error && (
@@ -497,6 +507,7 @@ export const AcquirePage = () => {
                 {error}
               </div>
             )}
+            {paymentNotice && <p className="notice-banner" role="status">{paymentNotice}</p>}
             {confirming && (
               <Link to="/espacios" className="btn btn-secondary">
                 Revisar compra pendiente
@@ -504,6 +515,7 @@ export const AcquirePage = () => {
             )}
           </>
         )}
+        <SupportPanel />
       </section>
     </div>
   );

@@ -23,6 +23,10 @@ export function serializeCoupon(coupon) {
 }
 export async function serializeSubscription(subscription) {
   const workspace = await Workspace.findById(subscription.workspaceId).select('name status accessType paidUntil trialUntil ownerId deleting billingSubscriptionId').lean();
+  const confirmed = subscription.payments.some(payment => payment.status === 'approved');
+  const cancellationPending = subscription.desiredStatus === 'canceled' && subscription.status !== 'cancelled';
+  const paymentState = confirmed ? 'confirmed' : subscription.paidCycles ? 'refunded' : subscription.status === 'cancelled' ? 'cancelled' :
+    subscription.creationRejectedAt ? 'failed' : subscription.status === 'review' ? 'review' : 'pending';
   const canContinuePayment = subscription.status === 'pending' && !subscription.paidCycles &&
     !subscription.removalRequestedAt && subscription.desiredStatus !== 'canceled' &&
     (!subscription.lastError || Boolean(subscription.creationRejectedAt));
@@ -30,15 +34,19 @@ export async function serializeSubscription(subscription) {
     workspaceName: subscription.workspaceName, renewalOf: subscription.renewalOf,
     current: String(workspace?.billingSubscriptionId) === String(subscription._id),
     purchasePending: !subscription.paidCycles && !subscription.removedAt,
+    paymentState,
     removalPending: Boolean(subscription.removalRequestedAt && !subscription.removedAt),
+    workspaceDeleted: subscription.removalKind === 'workspace' && !workspace,
     creationErrorCode: subscription.creationErrorCode,
     canContinuePayment,
     plan: subscription.plan, currency: subscription.currency,
     status: subscription.status, paidCycles: subscription.paidCycles, paidUntil: subscription.paidUntil,
     nextAmount: subscription.nextAmountCents / 100, nextPaymentAt: subscription.nextPaymentAt,
     checkoutUrl: canContinuePayment ? subscription.checkoutUrl : undefined,
-    autoResumeAt: subscription.resumeAt, cancellationPending: subscription.desiredStatus === 'canceled' && subscription.status !== 'cancelled',
-    needsReview: Boolean(subscription.lastError), createdAt: subscription.createdAt };
+    autoResumeAt: subscription.resumeAt, cancellationPending,
+    needsReview: subscription.status === 'review',
+    renewalNeedsAttention: confirmed && Boolean(subscription.lastError) && !cancellationPending,
+    createdAt: subscription.createdAt };
 }
 const leaseLost = () => new BillingError('La operación fue reemplazada por otra actualización. Vuelve a consultar la suscripción.', 409, 'BILLING_LEASE_LOST');
 async function persistSubscription(subscription) {
@@ -166,6 +174,12 @@ export function createBillingService({ client = createMercadoPagoClient(), now =
     await persistSubscription(subscription);
   }
   async function ensureProviderSubscription(subscription) {
+    if ((subscription.renewalOf || subscription.workspaceActivatedAt) &&
+        !await Workspace.exists({ _id: subscription.workspaceId, deleting: false })) {
+      subscription.desiredStatus = 'canceled';
+      subscription.resumeAt = undefined;
+      await persistSubscription(subscription);
+    }
     if (subscription.providerId) return client.get(subscription.providerId);
     if (!subscription.creationAttemptedAt && (subscription.checkoutExpiresAt <= now() || subscription.desiredStatus === 'canceled')) return null;
     // Recover an accepted POST after a timeout before attempting the same idempotent creation again.
@@ -293,11 +307,11 @@ export function createBillingService({ client = createMercadoPagoClient(), now =
     assertRemote(subscription, remote);
     if (subscription.environment !== client.config.environment) throw new BillingError('La cuenta de pagos no corresponde al entorno.', 503, 'PAYMENT_ENVIRONMENT');
     if (!subscription.providerId) await attachRemote(subscription, remote);
-    const legacyTestReview = subscription.environment === 'sandbox' && subscription.status === 'review' &&
+    const legacyModeReview = subscription.environment === 'sandbox' && subscription.status === 'review' &&
       subscription.lastError === 'PAYMENT_MISMATCH' && subscription.desiredStatus === 'paused' &&
       !subscription.paidCycles && !subscription.payments.length && !subscription.resumeAt &&
       !subscription.removalRequestedAt && !subscription.removedAt && !subscription.renewalOf && !subscription.workspaceActivatedAt;
-    let sellerAccount, verifiedTestAccountPayment = false;
+    let sellerAccount, verifiedLiveModePayment = false;
     // One lookup per reconciliation; do not retain account profiles between runs.
     const loadSeller = async () => sellerAccount ||= await client.user(subscription.providerCollectorId);
     const invoices = await client.invoices(remote.id, () => subscription.$locals.billingLease.guard());
@@ -354,7 +368,7 @@ export function createBillingService({ client = createMercadoPagoClient(), now =
       subscription.payments.push({ invoiceId: String(invoice.id), paymentId: String(payment.id), cycle, anchorDay,
         amountCents: expected, status: effectivePaymentStatus, paidAt, periodStart,
         periodEnd: addMonths(periodStart, subscription.plan === 'annual' ? 12 : 1, anchorDay), providerUpdatedAt: updatedAt, verifiedAt: now() });
-      if (paymentEnvironment === 'test_account') verifiedTestAccountPayment = true;
+      if (paymentEnvironment === 'test_account' || paymentEnvironment === 'production') verifiedLiveModePayment = true;
     }
     subscription.paidCycles = subscription.payments.length;
     const validPeriods = subscription.payments.filter(payment => payment.status === 'approved');
@@ -369,7 +383,7 @@ export function createBillingService({ client = createMercadoPagoClient(), now =
         (workspace && (workspace.deleting || workspace.status === 'closed' || workspace.accessType === 'free' || (!currentSubscription && !renewalCandidate)))) subscription.desiredStatus = 'canceled';
     if (workspace?.status === 'suspended' && subscription.desiredStatus !== 'canceled') subscription.desiredStatus = 'paused';
     if (remote.status === 'pending' && subscription.checkoutExpiresAt <= now()) subscription.desiredStatus = 'canceled';
-    if (legacyTestReview && verifiedTestAccountPayment && !workspace && subscription.paidUntil > now() &&
+    if (legacyModeReview && verifiedLiveModePayment && !workspace && subscription.paidUntil > now() &&
         subscription.desiredStatus === 'paused' && remote.status === 'paused') {
       // Recover the first payment blocked by the old live_mode check. Resuming
       // now could debit again, so retain the pause until the verified period ends.
@@ -455,12 +469,16 @@ export function createBillingService({ client = createMercadoPagoClient(), now =
           await finishRemoval(subscription);
           return subscription;
         }
+        if (subscription.desiredStatus === 'canceled' && subscription.status !== 'cancelled') {
+          await setStatusLocked(subscription, 'canceled');
+        }
         return await reconcileLocked(subscription, options);
       }
       catch (error) {
         if (error.code !== 'CHECKOUT_CONFIRMING' || !subscription.lastError) subscription.lastError = error.code || 'RECONCILE_ERROR';
         subscription.nextReconcileAt = new Date(now().getTime() + 60000);
-        if (['PAYMENT_AMOUNT_MISMATCH', 'PAYMENT_MISMATCH', 'PROVIDER_MISMATCH', 'DUPLICATE_PROVIDER_SUBSCRIPTION', 'INVOICE_MISMATCH', 'INVOICE_PAYMENT_CHANGED', 'COUPON_PAYMENT_REVIEW'].includes(error.code)) {
+        if (subscription.desiredStatus !== 'canceled' && subscription.status !== 'cancelled' &&
+            ['PAYMENT_AMOUNT_MISMATCH', 'PAYMENT_MISMATCH', 'PROVIDER_MISMATCH', 'DUPLICATE_PROVIDER_SUBSCRIPTION', 'INVOICE_MISMATCH', 'INVOICE_PAYMENT_CHANGED', 'COUPON_PAYMENT_REVIEW'].includes(error.code)) {
           subscription.status = 'review';
           subscription.desiredStatus = 'paused';
           if (subscription.providerId) {
@@ -479,6 +497,7 @@ export function createBillingService({ client = createMercadoPagoClient(), now =
       subscription.nextReconcileAt = now();
       await persistSubscription(subscription);
       let remote = await ensureProviderSubscription(subscription);
+      if (remote) assertRemote(subscription, remote);
       if (remote && ['canceled', 'cancelled'].includes(remote.status)) {
         subscription.providerStatus = remote.status;
         subscription.status = 'cancelled';
@@ -502,8 +521,46 @@ export function createBillingService({ client = createMercadoPagoClient(), now =
       return subscription;
   }
   async function setStatus(id, desiredStatus, resumeAt = null) {
-    assertPaymentsAvailable(client.config);
+    // Cancellation intent must survive a provider outage or disabled payments.
+    if (desiredStatus !== 'canceled') assertPaymentsAvailable(client.config);
     return withLock(id, subscription => setStatusLocked(subscription, desiredStatus, resumeAt));
+  }
+  async function review(id) {
+    try { return { subscription: await serializeSubscription(await reconcile(id)) }; }
+    catch (error) {
+      if (!/^(PROVIDER_(?:\d+|TIMEOUT|NETWORK|RESPONSE)$|BILLING_BUSY$|BILLING_LEASE_LOST$|CHECKOUT_CONFIRMING$|PAYMENTS_UNAVAILABLE$|PRICE_NOT_APPLIED$)/.test(error.code || '')) throw error;
+      const subscription = await Subscription.findById(id);
+      if (!subscription) throw error;
+      return { pending: true, subscription: await serializeSubscription(subscription) };
+    }
+  }
+  async function cancelRenewal(id) {
+    try { return { subscription: await serializeSubscription(await setStatus(id, 'canceled')) }; }
+    catch (error) {
+      const subscription = await Subscription.findById(id);
+      if (!subscription || subscription.desiredStatus !== 'canceled' ||
+          !/^(PROVIDER_|PAYMENTS_UNAVAILABLE$|STATUS_NOT_APPLIED$|CHECKOUT_CONFIRMING$)/.test(error.code || '')) throw error;
+      return { pending: true, subscription: await serializeSubscription(subscription) };
+    }
+  }
+  async function removeWorkspace(id) {
+    await Workspace.updateOne({ _id: id }, { $set: { deleting: true } });
+    // Fence running workers before deleting data. Payment records remain only to
+    // finish cancellations and prevent late notifications from recreating data.
+    await Subscription.updateMany({ workspaceId: id, removedAt: null }, {
+      $set: { removalKind: 'workspace', removalRequestedAt: now(), desiredStatus: 'canceled', nextReconcileAt: now() },
+      $unset: { resumeAt: 1 }, $inc: { __v: 1 }
+    });
+    await purgeWorkspace(id);
+    const subscriptions = await Subscription.find({ workspaceId: id, removedAt: null }).select('_id');
+    for (const subscription of subscriptions) {
+      try { await remove(subscription._id, 'workspace'); }
+      catch (error) { console.warn('TABLEU workspace cancellation:', error.code || 'CANCELLATION_PENDING'); }
+    }
+    const pending = Boolean(await Subscription.exists({ workspaceId: id, removedAt: null }));
+    return { deleted: true, pending, message: pending
+      ? 'Espacio eliminado permanentemente. Seguimos confirmando la cancelación de sus próximos cobros. No se genera un reembolso automático.'
+      : 'Espacio eliminado permanentemente. Sus próximas renovaciones están canceladas. No se genera un reembolso automático.' };
   }
   async function finishRemoval(subscription) {
     if (subscription.status !== 'cancelled') return;
@@ -549,7 +606,7 @@ export function createBillingService({ client = createMercadoPagoClient(), now =
     if (!workspace || previous.status !== 'cancelled' || previous.removalRequestedAt) throw new BillingError('Este espacio no puede reactivarse desde esta suscripción.', 409, 'RENEWAL_UNAVAILABLE');
     return checkout(owner, { name: workspace.name, plan: previous.plan, requestId: body.requestId }, { previous, workspace });
   }
-  return { checkout, reconcile, setStatus, remove, restart, getCoupon, quote: async (plan, code) => quotePlan(assertPlan(plan), await getCoupon(code)) };
+  return { checkout, reconcile, review, cancelRenewal, setStatus, remove, removeWorkspace, restart, getCoupon, quote: async (plan, code) => quotePlan(assertPlan(plan), await getCoupon(code)) };
 }
 
 export const billingService = () => createBillingService();

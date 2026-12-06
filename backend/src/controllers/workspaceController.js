@@ -6,10 +6,9 @@ import mongoose from 'mongoose';
 import Workspace from '../models/Workspace.js';
 import User from '../models/User.js';
 import { getIO } from '../socket.js';
-import Subscription from '../models/Subscription.js';
 import { billingService } from '../services/billingService.js';
 import { BillingError } from '../services/billingPricing.js';
-import { purgeWorkspace, workspaceVisible } from '../services/workspaceLifecycle.js';
+import { workspaceVisible } from '../services/workspaceLifecycle.js';
 
 export const workspaceRoom = id => `workspace:${id}`;
 
@@ -84,19 +83,8 @@ export const deleteWorkspace = async (req, res, next) => {
     const existing = await Workspace.findById(req.params.id);
     if (!existing) return res.status(404).json({ message: 'Espacio no encontrado.' });
     if (req.user.role !== 'superAdmin' && String(existing.ownerId) !== String(req.user._id)) return res.status(403).json({ message: 'Solo el propietario puede eliminar este espacio.' });
-    // Stop new access and renewal attempts before cancelling all associated mandates.
-    await Workspace.updateOne({ _id: existing._id }, { $set: { deleting: true } });
-    disconnectWorkspace(existing._id);
-    const subscriptions = await Subscription.find({ workspaceId: existing._id, removedAt: null }).sort({ createdAt: -1 });
-    let pending = false;
-    for (const subscription of subscriptions) {
-      const result = await billingService().remove(subscription._id, 'workspace');
-      if (!result.removedAt) pending = true;
-    }
-    if (!pending) await purgeWorkspace(existing._id);
-    res.status(pending ? 202 : 200).json({ pending, message: pending
-      ? 'El espacio se está eliminando. La cancelación de sus cobros seguirá comprobándose automáticamente.'
-      : 'Espacio eliminado. Se conserva el historial de pagos.' });
+    const result = await billingService().removeWorkspace(existing._id);
+    res.status(result.pending ? 202 : 200).json(result);
   } catch (error) {
     if (error instanceof BillingError) return res.status(error.status).json({ message: error.message, code: error.code });
     next(error);

@@ -13,6 +13,7 @@ import {
   ClipboardCheck,
   Network,
   ShieldCheck,
+  LifeBuoy,
 } from "lucide-react";
 
 export const Navbar = () => {
@@ -54,6 +55,7 @@ export const Navbar = () => {
   if (isOwner || isSuperAdmin)
     links.push(["/espacios", Layers, "Mis espacios"]);
   if (isSuperAdmin) links.push(["/plataforma", ShieldCheck, "Plataforma"]);
+  links.push(["/soporte", LifeBuoy, "Soporte"]);
   return (
     <header className="navbar saas-navbar">
       <div className="navbar-main">

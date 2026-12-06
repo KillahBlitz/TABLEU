@@ -35,7 +35,7 @@ export async function verifyPaymentEnvironment(environment, payment, loadSeller)
   if (!payment.collector_id || String(seller?.id) !== String(payment.collector_id)) reject('SELLER_ACCOUNT_MISMATCH');
   if (!Array.isArray(seller.tags)) reject('SELLER_CLASSIFICATION_MISSING');
   const testSeller = seller.tags.includes('test_user');
-  if (environment === 'sandbox' && !testSeller) reject('TEST_SELLER_REQUIRED');
+  // Devel accepts verified real and test payments; production accepts only real ones.
   if (environment === 'production' && testSeller) reject('PRODUCTION_SELLER_REQUIRED');
   return testSeller ? 'test_account' : 'production';
 }

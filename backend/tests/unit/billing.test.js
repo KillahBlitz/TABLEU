@@ -77,9 +77,10 @@ test('live-mode test-account payments require provider-verified sellers and cann
   const payment = { live_mode: true, collector_id: 100 };
   assert.equal(await verifyPaymentEnvironment('sandbox', { ...payment, live_mode: false }, () => assert.fail('No lookup needed')), 'sandbox');
   assert.equal(await verifyPaymentEnvironment('sandbox', payment, async () => testSeller), 'test_account');
+  assert.equal(await verifyPaymentEnvironment('sandbox', payment, async () => realSeller), 'production');
   assert.equal(await verifyPaymentEnvironment('production', payment, async () => realSeller), 'production');
   for (const [environment, value, seller] of [
-    ['sandbox', payment, realSeller], ['production', payment, testSeller],
+    ['production', payment, testSeller],
     ['sandbox', payment, { ...testSeller, id: 101 }],
     ['sandbox', payment, { id: 100, user_type: 'normal', nickname: 'TESTUSER123' }],
     ['production', payment, { id: 100 }], ['sandbox', payment, { ...testSeller, tags: 'test_user' }],

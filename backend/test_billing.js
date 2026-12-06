@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdir, writeFile, access, unlink } from 'node:fs/promises';
+import path from 'node:path';
 import mongoose from 'mongoose';
 import Workspace from './src/models/Workspace.js';
 import User from './src/models/User.js';
 import Coupon from './src/models/Coupon.js';
 import Subscription from './src/models/Subscription.js';
 import BillingWebhook from './src/models/BillingWebhook.js';
+import Role from './src/models/Role.js';
+import Upload from './src/models/Upload.js';
+import { uploadDir } from './src/config/storage.js';
 import { createBillingService, processBillingWebhook, ensureBillingIndexes, serializeSubscription } from './src/services/billingService.js';
 import { manageWorkspace, listPlatformWorkspaces } from './src/controllers/platformController.js';
 import { getWorkspaces, deleteWorkspace } from './src/controllers/workspaceController.js';
@@ -15,6 +20,7 @@ import { BillingError } from './src/services/billingPricing.js';
 const uri = process.env.TEST_MONGO_URI;
 assert.match(uri || '', /^mongodb:\/\/(127\.0\.0\.1|localhost):\d+\/?$/, 'Usa un MongoDB temporal local sin nombre de base.');
 const database = 'tableu_test_billing_' + randomBytes(8).toString('hex');
+const testFile = path.join(uploadDir, database + '.txt');
 const config = { available: true, environment: 'sandbox', origin: 'https://tableu.example.test' };
 let instant = new Date('2027-01-05T12:00:00Z');
 const now = () => new Date(instant);
@@ -90,6 +96,13 @@ try {
   remotes.get(subscription.providerId).status = 'authorized';
   await billing.reconcile(subscription._id);
   assert.equal(await Workspace.findById(subscription.workspaceId), null, 'Authorization alone never provisions a workspace');
+  const savedInvoices = client.invoices;
+  client.invoices = async () => { throw new BillingError('Unavailable', 502, 'PROVIDER_503'); };
+  const confirming = await billing.review(subscription._id);
+  assert.equal(confirming.pending, true);
+  assert.equal(confirming.subscription.paymentState, 'pending');
+  assert.equal(confirming.subscription.needsReview, false, 'A delayed provider response is not a rejected payment');
+  client.invoices = savedInvoices;
   const createsBeforeReturn = createCount;
   const returnedCheckout = await billing.checkout(winner, input);
   assert.equal(returnedCheckout.checkoutUrl, undefined, 'A returning buyer is not redirected to pay an already authorized mandate');
@@ -100,6 +113,11 @@ try {
   await assert.rejects(billing.reconcile(subscription._id), error => error.code === 'PROVIDER_503');
   assert.equal((await Workspace.findById(subscription.workspaceId)).status, 'active', 'A failed future price update does not withhold the paid workspace');
   assert.equal((await Subscription.findById(subscription._id)).paidCycles, 1);
+  failNextUpdate = true;
+  const confirmedWithRetry = await billing.review(subscription._id);
+  assert.equal(confirmedWithRetry.subscription.paymentState, 'confirmed');
+  assert.equal(confirmedWithRetry.subscription.needsReview, false, 'A future price update cannot turn a confirmed payment into an error');
+  assert.equal(confirmedWithRetry.subscription.renewalNeedsAttention, true);
   await billing.reconcile(subscription._id);
   subscription = await Subscription.findById(subscription._id);
   assert.equal(subscription.paidCycles, 1);
@@ -203,8 +221,30 @@ try {
   const wrongEnvironment = await Subscription.findById(wrongEnvironmentPurchase.subscription._id);
   remotes.get(wrongEnvironment.providerId).status = 'authorized';
   await addPayment(wrongEnvironment, { amount: 150, date: instant, liveMode: true });
-  await assert.rejects(billing.reconcile(wrongEnvironment._id), error => error.code === 'PAYMENT_MISMATCH');
-  assert.equal(await Workspace.findById(wrongEnvironment.workspaceId), null, 'Production payments never provision sandbox workspaces');
+  await billing.reconcile(wrongEnvironment._id);
+  assert.ok(await Workspace.findById(wrongEnvironment.workspaceId), 'Devel accepts a verified real payment as well as test payments');
+  assert.equal((await serializeSubscription(await Subscription.findById(wrongEnvironment._id))).paymentState, 'confirmed');
+
+  const productionBilling = createBillingService({ client: { ...client, config: { ...config, environment: 'production' } }, now });
+  for (const [name, liveMode, tags, accepted] of [
+    ['Real production', true, ['normal'], true],
+    ['Sandbox production', false, ['test_user'], false],
+    ['Test-account production', true, ['test_user'], false]
+  ]) {
+    sellerProfile = { id: 100, tags };
+    const result = await productionBilling.checkout(other, { name, plan: 'monthly', requestId: randomUUID() });
+    const candidate = await Subscription.findById(result.subscription._id);
+    remotes.get(candidate.providerId).status = 'authorized';
+    await addPayment(candidate, { amount: 150, date: instant, liveMode });
+    if (accepted) {
+      await productionBilling.reconcile(candidate._id);
+      assert.ok(await Workspace.findById(candidate.workspaceId));
+    } else {
+      await assert.rejects(productionBilling.reconcile(candidate._id), error => error.code === 'PAYMENT_MISMATCH');
+      assert.equal(await Workspace.findById(candidate.workspaceId), null, 'Production never grants access for a test payment');
+    }
+  }
+  sellerProfile = { id: 100, tags: ['normal'] };
 
   // Reproduce a test-account charge rejected by the former live_mode check.
   const testOwner = await User.create({ name: 'Test-account owner', email: 'test-account-owner@example.test', password: randomBytes(24).toString('hex'), role: 'owner' });
@@ -263,6 +303,12 @@ try {
   payments.get(forgedPayment.id).payer.id = 201;
   await assert.rejects(billing.reconcile(forged._id), error => error.code === 'PAYMENT_MISMATCH');
   assert.equal(await Workspace.findById(forged.workspaceId), null, 'A test seller does not bypass buyer verification');
+  failNextUpdate = true;
+  const cancelReview = await billing.cancelRenewal(forged._id);
+  assert.equal(cancelReview.pending, true);
+  await assert.rejects(billing.reconcile(forged._id), error => error.code === 'PAYMENT_MISMATCH');
+  assert.equal(remotes.get(forged.providerId).status, 'canceled', 'Cancellation runs before payment review and cannot be replaced with a pause');
+  assert.equal((await Subscription.findById(forged._id)).desiredStatus, 'canceled');
   sellerProfile = { id: 100, tags: ['normal'] };
 
   const latePurchase = await billing.checkout(owner, { name: 'Delayed notification', plan: 'monthly', requestId: randomUUID() });
@@ -386,8 +432,15 @@ try {
   remotes.get(previous.providerId).status = 'authorized';
   await addPayment(previous, { amount: 150, date: instant });
   await billing.reconcile(previous._id);
-  await billing.setStatus(previous._id, 'canceled');
+  const paymentBeforeCancel = clone(payments.get((await Subscription.findById(previous._id)).payments[0].paymentId));
+  failNextUpdate = true;
+  const cancelPending = await billing.cancelRenewal(previous._id);
+  assert.equal(cancelPending.pending, true);
+  assert.equal(cancelPending.subscription.cancellationPending, true);
+  await billing.reconcile(previous._id);
   previous = await Subscription.findById(previous._id);
+  assert.equal(previous.status, 'cancelled', 'Durable cancellation retries after a provider outage');
+  assert.deepEqual(payments.get(previous.payments[0].paymentId), paymentBeforeCancel, 'Canceling a mandate never changes or refunds its approved payment');
   const previousUntil = previous.paidUntil;
   const restarted = await billing.restart(other, previous, restartInput);
   const retryRestart = await billing.restart(other, previous, restartInput);
@@ -429,20 +482,36 @@ try {
   assert.ok(!listed.body.some(space => String(space._id) === String(legacy._id)), 'Existing unpaid spaces disappear from normal navigation');
   assert.equal((await serializeSubscription(replacement)).current, true);
 
-  // Paid deletion keeps payment records, handles provider outages and never resurrects via webhooks.
+  // Deletion purges content even while cancellation is waiting on the provider.
+  await mkdir(uploadDir, { recursive: true });
+  await writeFile(testFile, 'irrecoverable workspace attachment');
+  await Upload.collection.insertOne({ workspaceId: replacement.workspaceId, filename: path.basename(testFile) });
+  const collections = ['stories', 'epics', 'sprints', 'sitemaps', 'attendances', 'invitations'];
+  for (const name of collections) await mongoose.connection.collection(name).insertOne({ workspaceId: replacement.workspaceId });
+  await Role.create({ workspaceId: replacement.workspaceId, name: 'custom-role', label: 'Custom' });
+  const globalRole = await Role.create({ name: 'global-' + randomUUID(), label: 'Global' });
   failNextUpdate = true;
-  await billing.remove(replacement._id, 'workspace');
+  const removal = await billing.removeWorkspace(replacement.workspaceId);
+  assert.equal(removal.deleted, true);
+  assert.equal(removal.pending, true);
   assert.equal((await Subscription.findById(replacement._id)).removedAt, undefined);
-  assert.equal((await Workspace.findById(replacement.workspaceId)).deleting, true);
+  assert.equal(await Workspace.findById(replacement.workspaceId), null, 'Content is permanently deleted without waiting for Mercado Pago');
+  await assert.rejects(access(testFile), error => error.code === 'ENOENT');
+  for (const name of [...collections, 'uploads', 'roles']) assert.equal(await mongoose.connection.collection(name).countDocuments({ workspaceId: replacement.workspaceId }), 0);
+  assert.ok(await Role.findById(globalRole._id), 'Global roles and other workspaces are preserved');
   await billing.reconcile(replacement._id);
   assert.equal(await Workspace.findById(replacement.workspaceId), null);
   assert.ok((await Subscription.findById(replacement._id)).removedAt);
   await billing.reconcile(replacement._id);
   assert.equal(await Workspace.findById(replacement.workspaceId), null, 'Late payment events cannot recreate a deleted space');
   assert.equal((await Subscription.findById(replacement._id)).payments.length, 1);
+  await assert.rejects(billing.restart(other, replacement, { requestId: randomUUID() }), error => error.code === 'RENEWAL_UNAVAILABLE');
+  await processBillingWebhook({ topic: 'payment', resourceId: replacement.payments[0].paymentId }, billing, client);
+  assert.equal(await Workspace.findById(replacement.workspaceId), null, 'Even a repeated approved payment cannot restore a deleted space');
 
   console.log('PASS billing: owner authorization, concurrent coupons, idempotent checkout/webhooks, verified payments, monthly tiers, annual periods, durable retries, refunds, trial pause/resume and cancellation.');
 } finally {
+  await unlink(testFile).catch(error => { if (error.code !== 'ENOENT') throw error; });
   await mongoose.connection.dropDatabase();
   await mongoose.disconnect();
 }

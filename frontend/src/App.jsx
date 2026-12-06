@@ -24,9 +24,10 @@ import { HomePage } from "./components/saas/HomePage";
 import { AcquirePage } from "./components/saas/AcquirePage";
 import { OwnerSpaces } from "./components/saas/OwnerSpaces";
 import { PlatformPage } from "./components/saas/PlatformPage";
+import { SupportPage } from "./components/saas/SupportPage";
 import "./styles/saas.css";
 
-const publicPaths = ["/", "/login", "/adquirir", "/recuperar", "/restablecer"];
+const publicPaths = ["/", "/login", "/adquirir", "/recuperar", "/restablecer", "/soporte"];
 const AppLayout = ({ children }) => {
   const { user } = useAuth();
   const { activeWorkspace, effectiveRole } = useWorkspace();
@@ -66,6 +67,7 @@ export const App = () => (
             <Route path="/" element={<HomePage />} />
             <Route path="/login" element={<AuthView />} />
             <Route path="/adquirir" element={<AcquirePage />} />
+            <Route path="/soporte" element={<SupportPage />} />
             <Route path="/recuperar" element={<PasswordRecovery />} />
             <Route path="/restablecer" element={<PasswordRecovery reset />} />
             <Route

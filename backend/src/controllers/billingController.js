@@ -48,13 +48,13 @@ export const getSubscription = billingHandler(async (req, res) => {
 });
 export const cancelSubscription = billingHandler(async (req, res) => {
   const existing = await ownedSubscription(req);
-  const subscription = await billingService().setStatus(existing._id, 'canceled');
-  res.json({ subscription: await serializeSubscription(subscription) });
+  const result = await billingService().cancelRenewal(existing._id);
+  res.status(result.pending ? 202 : 200).json(result);
 });
 export const reviewSubscription = billingHandler(async (req, res) => {
   const existing = await ownedSubscription(req);
-  const subscription = await billingService().reconcile(existing._id);
-  res.json({ subscription: await serializeSubscription(subscription) });
+  const result = await billingService().review(existing._id);
+  res.status(result.pending ? 202 : 200).json(result);
 });
 export const retryCheckout = billingHandler(async (req, res) => {
   const existing = await ownedSubscription(req);
