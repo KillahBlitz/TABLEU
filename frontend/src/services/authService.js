@@ -8,7 +8,7 @@ export const authService = {
   logout: () => api.post("/auth/logout", {}),
   forgotPassword: (email) => api.post("/auth/forgot-password", { email }),
   resetPassword: (data) => api.post("/auth/reset-password", data),
-  getUsers: (all = false) => api.get(all ? "/users?all=true" : "/users"),
+  getUsers: (all = false) => api.get("/users", all ? { workspaceId: "" } : undefined),
   deleteUser: (id) => api.delete(`/users/${id}`),
-  updateUserRole: (id, roleData) => api.put(`/users/${id}/role`, roleData),
+  updateUserRole: (id, roleData, platform = false) => api.put(`/users/${id}/role`, roleData, platform ? { workspaceId: "" } : undefined),
 };

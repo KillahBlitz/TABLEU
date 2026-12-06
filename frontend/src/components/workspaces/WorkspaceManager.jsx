@@ -76,7 +76,7 @@ export const WorkspaceManager = ({ onClose }) => {
         <h2 className="modal-title" id="workspace-dialog-title"><Layers size={20} /> Áreas de trabajo</h2>
         <button className="btn-icon" aria-label="Cerrar" disabled={busy} onClick={onClose}><X size={20} /></button>
       </div>
-      <p className="workspace-help">Cada área tiene su propio tablero, backlog, sprints y mapas. Super Admin tiene acceso a todas; administradores y miembros solo a las que les asignes.</p>
+      <p className="workspace-help">Cada área tiene su propio tablero, backlog, sprints y mapas. Solo su Owner y las personas invitadas tienen acceso al contenido.</p>
       <div className="workspace-manager-grid">
         <aside className="workspace-list" aria-label="Áreas existentes">
           <button className={`workspace-list-item ${!editing ? 'selected' : ''}`} disabled={busy} onClick={() => edit(null)}><Plus size={16} /> Crear área</button>

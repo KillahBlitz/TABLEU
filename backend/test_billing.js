@@ -363,6 +363,18 @@ try {
   let blockedResponse;
   const response = { json(value) { blockedResponse = value; return this; }, status(value) { this.statusCode = value; return this; } };
   await manageWorkspace({ params: { id: String(outageSubscription.workspaceId) }, user: { ...owner.toObject(), role: 'superAdmin' }, body: { action: 'suspend', reason: 'Abuse investigation' } }, response, error => { throw error; });
+  const paidCustomerSpace = await Workspace.findById(recovery.workspaceId);
+  const cancellationPayment = clone(payments.get(recovery.payments[0].paymentId));
+  let administrativeCancellation;
+  await manageWorkspace({ params: { id: String(recovery.workspaceId) }, user: { ...owner.toObject(), role: 'superAdmin' }, body: { action: 'cancelRenewal', reason: 'Customer requested cancellation' } }, {
+    status(code) { assert.equal(code, 202); return this; }, json(value) { administrativeCancellation = value; }
+  }, error => { throw error; });
+  assert.equal(administrativeCancellation.billingPending, true);
+  assert.equal(administrativeCancellation.members, undefined, 'Billing administration does not return customer membership');
+  assert.equal((await Workspace.findById(recovery.workspaceId)).paidUntil.toISOString(), paidCustomerSpace.paidUntil.toISOString());
+  await billing.reconcile(recovery._id);
+  assert.equal((await Subscription.findById(recovery._id)).status, 'cancelled');
+  assert.deepEqual(payments.get(recovery.payments[0].paymentId), cancellationPayment, 'Administrative cancellation never refunds a payment');
   if (originalEnabled === undefined) delete process.env.MP_ENABLED; else process.env.MP_ENABLED = originalEnabled;
   assert.equal((await Workspace.findById(outageSubscription.workspaceId)).status, 'suspended', 'Provider outage cannot prevent administrative access removal');
   assert.equal(blockedResponse.billingPending, true);

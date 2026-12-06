@@ -5,9 +5,11 @@ import { getUsers, deleteUser, updateUserRole } from '../controllers/userControl
 import { protect } from '../middlewares/authMiddleware.js';
 import { requireAdmin, requireSuperAdmin } from '../middlewares/roleMiddleware.js';
 const router = express.Router();
-const accountScope = (req, res, next) => req.user.role === 'superAdmin' && !req.get('X-Workspace-Id') ? next() : requireWorkspace(req, res, next);
+const accountAdmin = (req, res, next) => req.user.role === 'superAdmin' && !req.get('X-Workspace-Id')
+  ? requireSuperAdmin(req, res, next)
+  : requireWorkspace(req, res, error => error ? next(error) : requireAdmin(req, res, next));
 router.param('id', (req, res, next, id) => mongoose.isObjectIdOrHexString(id) ? next() : res.status(400).json({ message: 'Usuario no válido.' }));
 router.get('/', protect, getUsers);
-router.put('/:id/role', protect, accountScope, requireAdmin, updateUserRole);
+router.put('/:id/role', protect, accountAdmin, updateUserRole);
 router.delete('/:id', protect, requireSuperAdmin, deleteUser);
 export default router;

@@ -46,7 +46,7 @@ export const AuthView = () => {
       navigate(
         ["/adquirir", "/espacios"].includes(next)
           ? next
-          : user.role === "owner"
+          : user.role === "superAdmin" ? "/plataforma" : user.role === "owner"
             ? "/espacios"
             : "/kanban",
       );

@@ -1,14 +1,11 @@
 // The API provides the role for this particular workspace. Account roles do not
 // grant administration in other people's spaces.
 export const workspacePermissions = (user, workspace) => {
-  const effectiveRole =
-    user?.role === "superAdmin"
-      ? "superAdmin"
-      : workspace?.effectiveRole || "member";
+  const effectiveRole = workspace?.effectiveRole || "member";
   return {
     effectiveRole,
-    isWorkspaceAdmin: ["superAdmin", "owner", "admin"].includes(effectiveRole),
-    canManageWorkspace: ["superAdmin", "owner"].includes(effectiveRole),
+    isWorkspaceAdmin: ["owner", "admin"].includes(effectiveRole),
+    canManageWorkspace: effectiveRole === "owner",
   };
 };
 

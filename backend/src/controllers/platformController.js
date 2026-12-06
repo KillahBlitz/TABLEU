@@ -22,6 +22,14 @@ const disconnectWorkspace = id => {
   getIO()?.in(`workspace:${id}`).disconnectSockets(true);
 };
 const randomCode = () => Array.from({ length: 6 }, () => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'[randomInt(36)]).join('');
+// Platform operations return administrative metadata only, never team membership
+// or workspace settings. Creating a gift does not make its creator a member.
+const platformWorkspace = workspace => ({
+  _id: workspace._id, name: workspace.name, ownerId: workspace.ownerId,
+  status: workspace.status, accessType: workspace.accessType,
+  paidUntil: workspace.paidUntil, trialUntil: workspace.trialUntil,
+  createdAt: workspace.createdAt, updatedAt: workspace.updatedAt
+});
 
 export const listCoupons = billingHandler(async (_req, res) => {
   const coupons = await Coupon.find({ deletedAt: null }).sort({ createdAt: -1 }).limit(1000);
@@ -58,10 +66,10 @@ export const deleteCoupon = billingHandler(async (req, res) => {
   res.json({ message: 'Cupón eliminado. Los descuentos ya contratados se conservan.' });
 });
 export const listPlatformWorkspaces = billingHandler(async (_req, res) => {
-  const workspaces = await Workspace.find({ deleting: false }).populate('ownerId', 'name email').sort({ createdAt: -1 }).limit(1000).lean();
-  const subscriptions = await Subscription.find({ _id: { $in: workspaces.map(item => item.billingSubscriptionId).filter(Boolean) } }).select('workspaceId plan status paidCycles paidUntil nextAmountCents resumeAt lastError').lean();
-  const byWorkspace = new Map(subscriptions.map(item => [String(item.workspaceId), item]));
-  res.json(workspaces.map(workspace => ({ ...workspace, billing: byWorkspace.get(String(workspace._id)) || null })));
+  const workspaces = await Workspace.find({ deleting: false }).select('name ownerId status accessType paidUntil trialUntil createdAt updatedAt billingSubscriptionId').populate('ownerId', 'name email').sort({ createdAt: -1 }).limit(1000).lean();
+  const subscriptions = await Subscription.find({ _id: { $in: workspaces.map(item => item.billingSubscriptionId).filter(Boolean) } }).select('workspaceId plan status paidCycles paidUntil nextAmountCents resumeAt desiredStatus').lean();
+  const byWorkspace = new Map(subscriptions.map(({ desiredStatus, ...item }) => [String(item.workspaceId), { ...item, cancellationPending: desiredStatus === 'canceled' && item.status !== 'cancelled' }]));
+  res.json(workspaces.map(workspace => ({ ...platformWorkspace(workspace), billing: byWorkspace.get(String(workspace._id)) || null })));
 });
 export const createFreeWorkspace = billingHandler(async (req, res) => {
   const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
@@ -77,16 +85,28 @@ export const createFreeWorkspace = billingHandler(async (req, res) => {
     members: [owner._id], admins: [], status: 'active', accessType: 'free' });
   if (!['owner', 'superAdmin'].includes(owner.role)) await User.updateOne({ _id: owner._id }, { $set: { role: 'owner' } });
   await audit(req, 'workspace.createFree', 'workspace', workspace._id, reason, { ownerId: owner._id });
-  res.status(201).json(workspace);
+  res.status(201).json(platformWorkspace(workspace));
 });
 export const manageWorkspace = billingHandler(async (req, res) => {
   const workspace = await Workspace.findOne({ _id: objectId(req.params.id), deleting: false });
   if (!workspace) throw new BillingError('Espacio no encontrado.', 404);
   const reason = reasonFor(req.body), action = req.body.action;
-  if (!['suspend', 'reactivate', 'close', 'grantTrial', 'makeFree'].includes(action)) throw new BillingError('Acción no válida.');
+  if (!['suspend', 'reactivate', 'close', 'grantTrial', 'makeFree', 'cancelRenewal', 'delete'].includes(action)) throw new BillingError('Acción no válida.');
   const subscription = workspace.billingSubscriptionId
     ? await Subscription.findOne({ _id: workspace.billingSubscriptionId, workspaceId: workspace._id }) : null;
   const billing = billingService();
+  if (action === 'delete') {
+    const result = await billing.removeWorkspace(workspace._id);
+    await audit(req, 'workspace.delete', 'workspace', workspace._id, reason, { billingPending: Boolean(result.pending) });
+    return res.status(result.pending ? 202 : 200).json({ ...result, billingPending: Boolean(result.pending) });
+  }
+  if (action === 'cancelRenewal') {
+    if (!subscription) throw new BillingError('Este espacio no tiene una suscripción.', 409);
+    const result = await billing.cancelRenewal(subscription._id);
+    await audit(req, 'workspace.cancelRenewal', 'workspace', workspace._id, reason, { billingPending: Boolean(result.pending) });
+    return res.status(result.pending ? 202 : 200).json({ ...platformWorkspace(workspace), billingPending: Boolean(result.pending),
+      message: result.pending ? 'Cancelación solicitada. El periodo pagado se conserva.' : 'Renovación cancelada. El periodo pagado se conserva.' });
+  }
   if (action === 'suspend' || action === 'close') {
     // Administrative access removal must not depend on the payment provider being online.
     workspace.status = action === 'close' ? 'closed' : 'suspended';
@@ -103,7 +123,7 @@ export const manageWorkspace = billingHandler(async (req, res) => {
       catch { billingPending = true; }
     }
     await audit(req, 'workspace.' + action, 'workspace', workspace._id, reason, { status: workspace.status, billingPending });
-    return res.json({ ...workspace.toObject(), billingPending,
+    return res.json({ ...platformWorkspace(workspace), billingPending,
       ...(billingPending ? { message: 'El acceso ya está bloqueado. El cambio de cobros está pendiente de confirmación y se reintentará automáticamente.' } : {}) });
   }
   if (action === 'grantTrial') {
@@ -127,7 +147,7 @@ export const manageWorkspace = billingHandler(async (req, res) => {
   await workspace.save();
   disconnectWorkspace(workspace._id);
   await audit(req, 'workspace.' + action, 'workspace', workspace._id, reason, { status: workspace.status, accessType: workspace.accessType, trialUntil: workspace.trialUntil });
-  res.json(workspace);
+  res.json(platformWorkspace(workspace));
 });
 export const getAudit = billingHandler(async (_req, res) => {
   res.json(await PlatformAudit.find().populate('actorId', 'name email').sort({ createdAt: -1 }).limit(200));

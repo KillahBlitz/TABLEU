@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft,
   ArrowRight,
@@ -60,7 +60,7 @@ export const AcquirePage = () => {
       setStep((previous) => Math.max(2, previous));
   }, [user, isOwner, isSuperAdmin]);
   useEffect(() => {
-    if (!user || !(isOwner || isSuperAdmin)) return;
+    if (!user || !isOwner || isSuperAdmin) return;
     let alive = true;
     setQuoteBusy(true);
     setQuote(null);
@@ -142,6 +142,7 @@ export const AcquirePage = () => {
       setBusy(false);
     }
   };
+  if (isSuperAdmin) return <Navigate to="/plataforma?crear=1" replace />;
   return (
     <div className="acquire-page">
       <div className="acquire-intro">

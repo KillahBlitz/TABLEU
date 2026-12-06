@@ -33,12 +33,12 @@ const summary = (user, workspace) => {
     status: workspace.status, accessType: workspace.accessType, trialUntil: workspace.trialUntil, paidUntil: workspace.paidUntil,
     createdAt: workspace.createdAt, updatedAt: workspace.updatedAt, effectiveRole: role,
     available: canAccessWorkspace(user, workspace), accessReason: workspace.status !== 'active' ? workspace.status : 'subscription' };
-  if (['superAdmin', 'owner'].includes(role)) Object.assign(result, { members: workspace.members, admins: workspace.admins });
+  if (role === 'owner') Object.assign(result, { members: workspace.members, admins: workspace.admins });
   return result;
 };
 export const getWorkspaces = async (req, res, next) => {
   try {
-    const filter = req.user.role === 'superAdmin' ? {} : { $or: [{ members: req.user._id }, { ownerId: req.user._id }], deleting: false };
+    const filter = { $or: [{ members: req.user._id }, { ownerId: req.user._id }], deleting: false };
     const spaces = await Workspace.find(filter).sort({ createdAt: 1, _id: 1 });
     res.set('Cache-Control', 'no-store').json(spaces.filter(workspaceVisible).map(space => summary(req.user, space)));
   } catch (error) { next(error); }
@@ -48,7 +48,7 @@ export const createWorkspace = async (req, res, next) => {
   try { data = await validateInput(req.body); }
   catch (error) { return res.status(400).json({ message: error.message }); }
   try {
-    const workspace = await Workspace.create({ ...data, createdBy: req.user._id, accessType: 'free', status: 'active' });
+    const workspace = await Workspace.create({ ...data, ownerId: req.user._id, members: [...new Set([...data.members, String(req.user._id)])], createdBy: req.user._id, accessType: 'free', status: 'active' });
     res.status(201).json(summary(req.user, workspace));
   } catch (error) { next(error); }
 };
@@ -56,7 +56,7 @@ export const requireWorkspaceManager = async (req, res, next) => {
   try {
     const workspace = await Workspace.findOne({ _id: req.params.id, deleting: false });
     const role = effectiveWorkspaceRole(req.user, workspace);
-    if (!workspace || !['owner', 'superAdmin'].includes(role)) return res.status(403).json({ message: 'Solo el Owner de este espacio o superAdmin puede administrarlo.' });
+    if (!workspace || role !== 'owner') return res.status(403).json({ message: 'Solo el Owner de este espacio puede administrar su equipo.' });
     req.managedWorkspace = workspace;
     next();
   } catch (error) { next(error); }
@@ -82,7 +82,7 @@ export const deleteWorkspace = async (req, res, next) => {
   try {
     const existing = await Workspace.findById(req.params.id);
     if (!existing) return res.status(404).json({ message: 'Espacio no encontrado.' });
-    if (req.user.role !== 'superAdmin' && String(existing.ownerId) !== String(req.user._id)) return res.status(403).json({ message: 'Solo el propietario puede eliminar este espacio.' });
+    if (String(existing.ownerId) !== String(req.user._id)) return res.status(403).json({ message: 'Solo el propietario puede eliminar este espacio. Las bajas administrativas se gestionan desde Plataforma.' });
     const result = await billingService().removeWorkspace(existing._id);
     res.status(result.pending ? 202 : 200).json(result);
   } catch (error) {
@@ -104,8 +104,6 @@ export const changeMember = async (req, res, next) => {
     const userId = req.params.userId;
     if (!mongoose.isObjectIdOrHexString(userId) || !workspace.members.some(id => String(id) === userId)) return res.status(404).json({ message: 'Miembro no encontrado.' });
     if (String(workspace.ownerId) === userId) return res.status(400).json({ message: 'El Owner conserva la administración de su espacio.' });
-    const target = await User.findById(userId);
-    if (target?.role === 'superAdmin') return res.status(400).json({ message: 'superAdmin conserva sus permisos de plataforma.' });
     if (req.method === 'DELETE') {
       await Workspace.updateOne({ _id: workspace._id }, { $pull: { members: userId, admins: userId, memberSettings: { userId } } });
     } else {

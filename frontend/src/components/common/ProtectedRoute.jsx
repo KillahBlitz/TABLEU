@@ -75,7 +75,7 @@ export const ProtectedRoute = ({
         )}
       </div>
     );
-  if (workspace.activeWorkspace.available === false && !isSuperAdmin)
+  if (workspace.activeWorkspace.available === false)
     return (
       <div className="workspace-empty">
         <ShieldAlert size={40} />

@@ -4,8 +4,9 @@ import { authService } from '../../services/authService';
 import { RoleBadge } from '../common/RoleBadge';
 import { X, Users, Trash2, Shield, UserX, AlertTriangle } from 'lucide-react';
 
-export const UserManagerModal = ({ isOpen, onClose, onUsersUpdated }) => {
+export const UserManagerModal = ({ isOpen, onClose, onUsersUpdated, platform = false }) => {
   const { isSuperAdmin } = useAuth();
+  const manageAccounts = platform && isSuperAdmin;
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -14,7 +15,7 @@ export const UserManagerModal = ({ isOpen, onClose, onUsersUpdated }) => {
     try {
       setLoading(true);
       setError('');
-      const data = await authService.getUsers(true);
+      const data = await authService.getUsers(manageAccounts);
       setUsers(data);
     } catch (err) {
       setError(err.message || 'Error al cargar la lista de usuarios');
@@ -51,7 +52,7 @@ export const UserManagerModal = ({ isOpen, onClose, onUsersUpdated }) => {
         <div className="modal-header">
           <div className="modal-title">
             <Users size={20} color="var(--accent-todo)" />
-            <span>Gestión del Equipo y Miembros</span>
+            <span>{manageAccounts ? "Cuentas de la plataforma" : "Miembros del equipo"}</span>
           </div>
           <button className="btn-icon" onClick={onClose}>
             <X size={18} />
@@ -61,7 +62,7 @@ export const UserManagerModal = ({ isOpen, onClose, onUsersUpdated }) => {
         {error && <div className="auth-error" style={{ marginBottom: '16px' }}>{error}</div>}
 
         <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', marginBottom: '16px' }}>
-          Puedes consultar el equipo y eliminar cuentas de miembros. Super Admin también puede cambiar los roles; los permisos de áreas se configuran en Administrar áreas.
+          {manageAccounts ? "Administra cuentas y roles de plataforma. Estos roles no conceden acceso al contenido de los espacios." : "Consulta los miembros de este espacio. El Owner administra las invitaciones y los permisos del equipo."}
         </p>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: '380px', overflowY: 'auto' }}>
@@ -101,10 +102,10 @@ export const UserManagerModal = ({ isOpen, onClose, onUsersUpdated }) => {
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  {isSuperAdmin && u.email !== 'jacobo.monroy@tableu.io' && <select aria-label={`Rol de ${u.name}`} value={u.role}
+                  {manageAccounts && u.email !== 'jacobo.monroy@tableu.io' && <select aria-label={`Rol de ${u.name}`} value={u.role}
                     onChange={async event => {
                       try {
-                        await authService.updateUserRole(u._id, { role: event.target.value });
+                        await authService.updateUserRole(u._id, { role: event.target.value }, true);
                         await fetchUsers();
                         onUsersUpdated?.();
                       } catch (err) { setError(err.message); }
@@ -113,7 +114,7 @@ export const UserManagerModal = ({ isOpen, onClose, onUsersUpdated }) => {
                     <option value="owner">Owner</option>
                     <option value="superAdmin">Super Admin</option>
                   </select>}
-                  {isSuperAdmin && ['member', 'developer'].includes(u.role) ? (
+                  {manageAccounts && ['member', 'developer'].includes(u.role) ? (
                     <button
                       className="btn btn-danger btn-sm"
                       onClick={() => handleDeleteDeveloper(u)}

@@ -33,7 +33,7 @@ export const configureWorkspaceSockets = io => {
     socket.join(room);
     socket.join(`user:${socket.user._id}`);
     socket.join(`session:${socket.authSession._id}`);
-    const entitlementExpiresAt = socket.user.role === 'superAdmin' || socket.workspace.accessType === 'free' ? Infinity : Math.max(new Date(socket.workspace.paidUntil || 0).getTime(), new Date(socket.workspace.trialUntil || 0).getTime());
+    const entitlementExpiresAt = socket.workspace.accessType === 'free' ? Infinity : Math.max(new Date(socket.workspace.paidUntil || 0).getTime(), new Date(socket.workspace.trialUntil || 0).getTime());
     const expiry = setTimeout(() => {
       socket.emit(socket.accessExpiresAt <= entitlementExpiresAt ? 'session:expired' : 'workspace:changed');
       socket.disconnect(true);
@@ -54,7 +54,7 @@ export const configureWorkspaceSockets = io => {
         if (event !== 'sitemap:clear' && (!data || typeof data !== 'object')) return;
         socket.user = user;
         socket.workspace = workspace;
-        if (event !== 'sitemap:cursor' && !['superAdmin', 'owner', 'admin'].includes(effectiveWorkspaceRole(user, workspace))) {
+        if (event !== 'sitemap:cursor' && !['owner', 'admin'].includes(effectiveWorkspaceRole(user, workspace))) {
           socket.emit('sitemap:error', { code: 'UNAUTHORIZED', message: 'Admin role required' });
           return;
         }
@@ -62,7 +62,7 @@ export const configureWorkspaceSockets = io => {
       } catch (_) { socket.emit('session:expired'); socket.disconnect(true); }
     });
 
-    const isAdmin = () => ['superAdmin', 'owner', 'admin'].includes(effectiveWorkspaceRole(socket.user, socket.workspace));
+    const isAdmin = () => ['owner', 'admin'].includes(effectiveWorkspaceRole(socket.user, socket.workspace));
 
     socket.on('sitemap:cursor', (data) => {
       socket.to(room).emit('sitemap:cursor', { ...data, socketId: socket.id });

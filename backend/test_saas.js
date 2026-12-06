@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { ObjectId } from 'mongodb';
+import { io } from 'socket.io-client';
 
 // Reuses the disposable database/server owned by test_deployment.js; never touches a real environment.
 export async function testSaas({ request, db, token: rootCookies, workspace, base, adminPassword, testJwtSecret }) {
@@ -31,6 +32,63 @@ export async function testSaas({ request, db, token: rootCookies, workspace, bas
   const ownSpace = (await api('/platform/workspaces', { method: 'POST', status: 201, body: { name: 'Owner free trial', ownerEmail: owner.data.user.email, reason: 'Prueba aislada de SaaS' } })).data;
   const ownerSpaceId = String(ownSpace.workspace?._id || ownSpace._id);
   assert.match(ownerSpaceId, /^[a-f0-9]{24}$/);
+  const rootId = (await api('/auth/me')).data.user._id;
+  assert.ok(!(await api('/workspaces')).data.some(space => space._id === ownerSpaceId), 'Gifting a customer space does not add it to SuperAdmin workspaces');
+  const platformSpace = (await api('/platform/workspaces')).data.find(space => space._id === ownerSpaceId);
+  assert.ok(platformSpace, 'Administrative metadata remains visible');
+  for (const response of [ownSpace, platformSpace]) for (const field of ['members', 'admins', 'memberSettings', 'createdBy']) assert.equal(response[field], undefined);
+  const customerStory = (await api('/stories', { auth: owner.cookies, space: ownerSpaceId, method: 'POST', status: 201, body: { title: 'Confidential customer task' } })).data;
+  for (const endpoint of ['/stories', `/stories/${customerStory._id}`, '/epics', '/sprints', '/sitemap', '/roles', '/kpis/summary', '/attendance', '/users?all=true']) {
+    await api(endpoint, { space: ownerSpaceId, status: 403 });
+  }
+  for (const endpoint of ['members', 'invitations']) await api(`/workspaces/${ownerSpaceId}/${endpoint}`, { status: 403 });
+  await api(`/workspaces/${ownerSpaceId}/invitations`, { method: 'POST', body: {}, status: 403 });
+  await api(`/workspaces/${ownerSpaceId}`, { method: 'PATCH', body: { name: 'Claimed', members: [rootId] }, status: 403 });
+  await api(`/workspaces/${ownerSpaceId}`, { method: 'DELETE', status: 403 });
+  const form = new FormData(); form.append('files', new Blob(['Private customer file'], { type: 'text/plain' }), 'private.txt');
+  const uploadResponse = await request(`/api/stories/${customerStory._id}/attachments`, { method: 'POST', headers: { Origin: base, Cookie: owner.cookies, 'X-Workspace-Id': ownerSpaceId }, body: form });
+  assert.equal(uploadResponse.status, 200);
+  const attachment = (await uploadResponse.json()).attachments[0];
+  for (const endpoint of [`/api/stories/${customerStory._id}/attachments/${attachment._id}/file`, `/api/uploads/${attachment.filename}`, `/uploads/${attachment.filename}`]) {
+    assert.equal((await request(endpoint, { headers: { Cookie: rootCookies, 'X-Workspace-Id': ownerSpaceId } })).status, 403);
+  }
+  const connectRoot = async allowed => {
+    const socket = io(base, { auth: { workspaceId: ownerSpaceId }, extraHeaders: { Cookie: rootCookies, Origin: base }, transports: ['websocket'], reconnection: false, timeout: 3000 });
+    const connected = await new Promise(resolve => { socket.once('connect', () => resolve(true)); socket.once('connect_error', () => resolve(false)); });
+    assert.equal(connected, allowed);
+    return socket;
+  };
+  (await connectRoot(false)).disconnect();
+  const rootInvite = (await api(`/workspaces/${ownerSpaceId}/invitations`, { method: 'POST', auth: owner.cookies, status: 201, body: {} })).data;
+  await api('/workspaces/join', { method: 'POST', body: { invitationCode: rootInvite.code } });
+  assert.equal((await api('/workspaces')).data.find(space => space._id === ownerSpaceId).effectiveRole, 'member');
+  await api('/stories', { space: ownerSpaceId });
+  await api('/kpis/summary', { space: ownerSpaceId, status: 403 });
+  await api('/epics', { space: ownerSpaceId, method: 'POST', body: { title: 'Unauthorized edit' }, status: 403 });
+  const invitedSocket = await connectRoot(true);
+  try {
+    const denied = new Promise(resolve => invitedSocket.once('sitemap:error', resolve));
+    invitedSocket.emit('sitemap:node:upsert', { id: 'unauthorized', type: 'note', content: 'Not an admin' });
+    assert.equal((await denied).code, 'UNAUTHORIZED');
+    await api(`/workspaces/${ownerSpaceId}/members/${rootId}`, { method: 'PATCH', auth: owner.cookies, body: { role: 'admin' } });
+    await api('/kpis/summary', { space: ownerSpaceId });
+    await api(`/workspaces/${ownerSpaceId}/members/${rootId}`, { method: 'DELETE', auth: owner.cookies });
+    await api('/stories', { space: ownerSpaceId, status: 403 });
+    (await connectRoot(false)).disconnect();
+  } finally { invitedSocket.disconnect(); }
+  const suspendedCustomer = (await api(`/platform/workspaces/${ownerSpaceId}`, { method: 'PATCH', body: { action: 'suspend', reason: 'Administrative test without content access' } })).data;
+  assert.equal(suspendedCustomer.members, undefined);
+  await api('/stories', { auth: owner.cookies, space: ownerSpaceId, status: 403 });
+  await api(`/platform/workspaces/${ownerSpaceId}`, { method: 'PATCH', body: { action: 'reactivate', reason: 'Resume customer access' } });
+  await api('/stories', { space: ownerSpaceId, status: 403 });
+  const personalSpace = (await api('/platform/workspaces', { method: 'POST', status: 201, body: { name: 'SuperAdmin own workspace', reason: 'Internal team' } })).data;
+  assert.equal((await api('/workspaces')).data.find(space => space._id === personalSpace._id).effectiveRole, 'owner');
+  await api('/stories', { space: personalSpace._id });
+  const deleteTarget = (await api('/platform/workspaces', { method: 'POST', status: 201, body: { name: 'Delete gift', ownerEmail: owner.data.user.email, reason: 'Administrative deletion fixture' } })).data;
+  await api(`/platform/workspaces/${deleteTarget._id}`, { method: 'PATCH', auth: owner.cookies, status: 403, body: { action: 'delete', reason: 'Not platform admin' } });
+  await api(`/platform/workspaces/${deleteTarget._id}`, { method: 'PATCH', body: { action: 'delete', reason: 'Requested administrative deletion' } });
+  assert.equal(await db.collection('workspaces').findOne({ _id: new ObjectId(deleteTarget._id) }), null);
+  assert.equal(await db.collection('platformaudits').countDocuments({ action: 'workspace.delete', targetId: new ObjectId(deleteTarget._id) }), 1);
   const invite = (await api(`/workspaces/${ownerSpaceId}/invitations`, { method: 'POST', auth: owner.cookies, status: 201, body: { maxUses: 1, expiresInDays: 7 } })).data;
   assert.match(invite.code, /^[A-Z0-9]{12}$/);
   const inviteList = (await api(`/workspaces/${ownerSpaceId}/invitations`, { auth: owner.cookies })).data.invitations;

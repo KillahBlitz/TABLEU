@@ -9,7 +9,7 @@ Un espacio para organizar el trabajo de equipos pequeños: Kanban, backlog, spri
 - `/login`: iniciar sesión o registrarse como Miembro con una invitación válida.
 - `/recuperar` y `/restablecer`: solicitar correo y cambiar la contraseña con un enlace de un solo uso.
 - `/espacios`: suscripciones y administración de los espacios propios; invitaciones y permisos de sus integrantes.
-- `/plataforma`: administración exclusiva de superAdmin, cupones, espacios gratuitos, suspensiones, cortesías e historial de acciones.
+- `/plataforma`: administración exclusiva de superAdmin, cupones, espacios gratuitos, suscripciones, bajas, cortesías e historial de acciones. Solo muestra información administrativa de los espacios de clientes.
 
 Una compra queda pendiente hasta verificar el pago aprobado con Mercado Pago. Volver del checkout o autorizar una suscripción no activa por sí solo el espacio. Sin credenciales de pago configuradas, la contratación aparece deshabilitada; no se simulan cobros exitosos.
 
@@ -33,12 +33,14 @@ superAdmin puede crear códigos de descuento de seis letras/números, definir po
 
 | Rol | Alcance |
 | --- | --- |
-| **Super Admin** | Acceso a la plataforma completa. Administra cuentas, cupones, todos los espacios, cortesías y suspensiones. |
+| **Super Admin** | Administra cuentas, cupones, suscripciones, bajas y cortesías. Crea espacios gratuitos. El contenido de los clientes requiere una invitación y respeta el rol asignado en ese espacio. |
 | **Owner** | Adquiere varios espacios, administra los suyos, invita personas y asigna o retira el rol Admin dentro de cada espacio. |
 | **Admin** | Gestiona el tablero, historias, sprints, mapas, equipo, métricas y asistencia de los espacios donde fue designado. |
 | **Miembro** | Trabaja en los espacios a los que fue invitado, con los permisos básicos existentes. No paga por su cuenta. |
 
-Owner y superAdmin son roles de cuenta. Admin es un permiso por espacio: administrar un equipo no concede permisos sobre otro. Un Owner invitado a un espacio ajeno tiene allí los permisos que le asignaron. Convertirse en Owner para comprar no eleva sus permisos en los espacios de otras personas.
+Owner y superAdmin son roles de cuenta. Admin es un permiso por espacio: administrar un equipo no concede permisos sobre otro. Un Owner o superAdmin invitado a un espacio ajeno tiene allí los permisos que le asignaron y su Owner puede retirarle el acceso. Convertirse en Owner para comprar no eleva sus permisos en los espacios de otras personas.
+
+Mis espacios y el selector solo incluyen espacios propios o con membresía explícita. Ser superAdmin o haber creado un espacio para otra persona no concede acceso a sus tareas, archivos, mapas, métricas ni equipo. Para crear un espacio gratuito propio, superAdmin usa «Crear espacio gratuito» y deja vacío el correo del Owner; si indica otra cuenta, el espacio pertenece a esa persona y no se añade al creador como miembro. Las cancelaciones y eliminaciones administrativas se realizan desde Plataforma con un motivo registrado, sin abrir el contenido del cliente.
 
 La única cuenta predeterminada es `jacobo.monroy@tableu.io`, con rol `superAdmin`. `DEFAULT_ADMIN_PASSWORD` solo establece su contraseña inicial; una cuenta existente conserva la contraseña guardada.
 

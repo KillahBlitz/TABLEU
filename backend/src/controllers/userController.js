@@ -7,7 +7,7 @@ import AuthSession from '../models/AuthSession.js';
 
 export const getUsers = async (req, res, next) => {
   try {
-    if (req.user.role !== 'superAdmin' || (req.get('X-Workspace-Id') && req.query.all !== 'true')) {
+    if (req.user.role !== 'superAdmin' || req.get('X-Workspace-Id')) {
       await requireWorkspace(req, res, error => { if (error) throw error; });
       if (!req.workspace) return;
     }

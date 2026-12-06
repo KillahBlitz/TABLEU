@@ -102,6 +102,8 @@ try {
   const token = cookies(signedIn);
   assert.equal(rootUser.role, 'superAdmin');
   const workspace = await db.collection('workspaces').findOne({ name: 'Principal' });
+  // Give this fixture explicit ownership; platform privileges alone grant no content access.
+  await db.collection('workspaces').updateOne({ _id: workspace._id }, { $set: { ownerId: new (workspace._id.constructor)(rootUser._id) } });
   const headers = { Cookie: token, 'X-Workspace-Id': String(workspace._id) };
   assert.equal(await db.collection('users').countDocuments({ email: { $in: ['christopher.figueroa@tableu.io', 'lizbeth.loza@tableu.io'] } }), 0);
   const migratedStory = await db.collection('stories').findOne({ _id: legacyStory });

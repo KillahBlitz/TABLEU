@@ -18,7 +18,7 @@ import {
 
 export const Navbar = () => {
   const { user, logout, isOwner, isSuperAdmin } = useAuth();
-  const { isWorkspaceAdmin, effectiveRole } = useWorkspace();
+  const { isWorkspaceAdmin, effectiveRole, activeWorkspace } = useWorkspace();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
@@ -42,7 +42,7 @@ export const Navbar = () => {
       .join("")
       .toUpperCase()
       .slice(0, 2) || "U";
-  const links = [
+  const links = isSuperAdmin && !activeWorkspace ? [] : [
     ["/kanban", Kanban, "Tablero"],
     ["/backlog", ListTodo, "Backlog"],
     ["/sitemaps", Network, "Mapas"],

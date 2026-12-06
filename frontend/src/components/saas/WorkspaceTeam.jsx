@@ -126,14 +126,14 @@ export const WorkspaceTeam = ({ workspace, onClose, onSaved }) => {
             </h3>
             <p className="saas-muted">
               Un administrador puede gestionar el trabajo y consultar métricas
-              de este espacio. Solo el Owner y Super Admin pueden cambiar estos
+              de este espacio. Solo el Owner puede cambiar estos
               permisos.
             </p>
             <div className="member-table">
               {users.map((member) => {
                 const role = member.effectiveRole || "member";
                 const protectedMember =
-                  ["owner", "superAdmin"].includes(role) ||
+                  role === "owner" ||
                   String(member._id) === String(ownerId);
                 return (
                   <div className="member-row" key={member._id}>

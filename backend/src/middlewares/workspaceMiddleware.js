@@ -7,7 +7,6 @@ import Sprint from '../models/Sprint.js';
 const includesUser = (ids, user) => (ids || []).some(id => String(id) === String(user._id));
 export const effectiveWorkspaceRole = (user, workspace) => {
   if (!user || !workspace || user.disabled) return null;
-  if (user.role === 'superAdmin') return 'superAdmin';
   if (String(workspace.ownerId || '') === String(user._id)) return 'owner';
   if (!includesUser(workspace.members, user)) return null;
   return includesUser(workspace.admins, user) ? 'admin' : 'member';
@@ -16,14 +15,13 @@ export const workspaceAvailable = (workspace, now = Date.now()) => Boolean(works
   (workspace.status || 'active') === 'active' && ((workspace.accessType || 'free') === 'free' ||
     new Date(workspace.paidUntil || 0).getTime() > now || new Date(workspace.trialUntil || 0).getTime() > now));
 export const canAccessWorkspace = (user, workspace) => Boolean(user && workspace && !workspace.deleting &&
-  effectiveWorkspaceRole(user, workspace) && (user.role === 'superAdmin' || workspaceAvailable(workspace)));
+  effectiveWorkspaceRole(user, workspace) && workspaceAvailable(workspace));
 export const workspaceFilter = (req, filter = {}) => {
   if (!req.workspace?._id) throw new Error('Área de trabajo requerida');
   return { ...filter, workspaceId: req.workspace._id };
 };
 export const workspaceUsers = req => ({ $or: [
-  { _id: { $in: [...(req.workspace.members || []), req.workspace.ownerId].filter(Boolean) } },
-  { _id: req.workspace.createdBy, role: 'superAdmin' }
+  { _id: { $in: [...(req.workspace.members || []), req.workspace.ownerId].filter(Boolean) } }
 ] });
 export const workspaceUserView = (req, user) => {
   const result = typeof user.toJSON === 'function' ? user.toJSON() : { ...user };

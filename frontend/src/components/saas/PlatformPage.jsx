@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   Activity,
   Gift,
@@ -12,9 +13,8 @@ import {
   X,
 } from "lucide-react";
 import api from "../../services/api";
-import { formatDate, money } from "../../services/billingService";
+import { formatDate, money, subscriptionLabels } from "../../services/billingService";
 import { useWorkspace } from "../../context/WorkspaceContext";
-import { WorkspaceTeam } from "./WorkspaceTeam";
 import { useDialog } from "../../hooks/useDialog";
 import { UserManagerModal } from "../users/UserManagerModal";
 
@@ -45,6 +45,8 @@ const auditLabels = {
   "workspace.close": "Espacio dado de baja",
   "workspace.grantTrial": "Cortesía otorgada",
   "workspace.makeFree": "Espacio convertido en gratuito",
+  "workspace.cancelRenewal": "Renovación cancelada",
+  "workspace.delete": "Espacio eliminado permanentemente",
 };
 const actions = {
   suspend: "Suspender acceso",
@@ -52,10 +54,13 @@ const actions = {
   close: "Dar de baja",
   grantTrial: "Regalar meses",
   makeFree: "Convertir en gratuito",
+  cancelRenewal: "Cancelar renovación",
+  delete: "Eliminar permanentemente",
 };
 
 export const PlatformPage = () => {
   const { refresh } = useWorkspace();
+  const [params, setParams] = useSearchParams();
   const [tab, setTab] = useState("workspaces");
   const [spaces, setSpaces] = useState([]);
   const [coupons, setCoupons] = useState([]);
@@ -67,9 +72,15 @@ export const PlatformPage = () => {
   const [couponForm, setCouponForm] = useState(null);
   const [actionForm, setActionForm] = useState(null);
   const [freeForm, setFreeForm] = useState(null);
-  const [team, setTeam] = useState(null);
   const [usersOpen, setUsersOpen] = useState(false);
   const [search, setSearch] = useState("");
+  useEffect(() => {
+    if (params.get("crear") !== "1") return;
+    setFreeForm({ name: "", ownerEmail: "", reason: "" });
+    const clean = new URLSearchParams(params);
+    clean.delete("crear");
+    setParams(clean, { replace: true });
+  }, [params, setParams]);
   const load = useCallback(async () => {
     const [workspaceData, couponData, auditData] = await Promise.all([
       api.get("/platform/workspaces"),
@@ -125,6 +136,7 @@ export const PlatformPage = () => {
   };
   const modifySpace = (event) => {
     event.preventDefault();
+    if (actionForm.action === "delete" && !window.confirm(`¿Eliminar permanentemente “${actionForm.workspace.name}” y todos sus datos? No se podrán recuperar. Se cancelarán futuras renovaciones; no se genera un reembolso.`)) return;
     act(async () => {
       const result = await api.patch(
         `/platform/workspaces/${actionForm.workspace._id}`,
@@ -138,10 +150,9 @@ export const PlatformPage = () => {
       );
       setActionForm(null);
       setNotice(
-        result.billingPending
-          ? result.message ||
-              "El acceso fue actualizado. La pausa o cancelación de cobros sigue pendiente de confirmación."
-          : "Espacio actualizado. La acción quedó registrada.",
+        result.message || (result.billingPending
+          ? "El acceso fue actualizado. La pausa o cancelación de cobros sigue pendiente de confirmación."
+          : "Espacio actualizado. La acción quedó registrada."),
       );
     });
   };
@@ -150,7 +161,7 @@ export const PlatformPage = () => {
     act(async () => {
       await api.post("/platform/workspaces", freeForm);
       setFreeForm(null);
-      setNotice("Espacio gratuito creado. Ya puedes administrar su equipo.");
+      setNotice(freeForm.ownerEmail ? "Espacio gratuito creado y asignado al Owner. Su contenido es privado." : "Espacio gratuito creado. Puedes abrirlo desde Mis espacios e invitar a tu equipo.");
     });
   };
   const visibleSpaces = spaces.filter((space) =>
@@ -167,7 +178,7 @@ export const PlatformPage = () => {
           </span>
           <h1>Plataforma</h1>
           <p>
-            Administra espacios, cortesías y códigos de descuento de TABLEU.
+            Administra suscripciones, bajas, cortesías y cupones. El contenido y los equipos de los clientes son privados.
           </p>
         </div>
         <button
@@ -266,6 +277,7 @@ export const PlatformPage = () => {
                   <th>Owner</th>
                   <th>Acceso</th>
                   <th>Cortesía hasta</th>
+                  <th>Suscripción</th>
                   <th>Administración</th>
                 </tr>
               </thead>
@@ -297,14 +309,9 @@ export const PlatformPage = () => {
                       </span>
                     </td>
                     <td>{formatDate(space.trialUntil)}</td>
+                    <td>{space.billing ? (space.billing.cancellationPending ? "Cancelación solicitada" : subscriptionLabels[space.billing.status] || space.billing.status) : "Sin suscripción"}</td>
                     <td>
                       <div className="table-actions">
-                        <button
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => setTeam(space)}
-                        >
-                          Equipo
-                        </button>
                         <label
                           className="sr-only"
                           htmlFor={`action-${space._id}`}
@@ -328,7 +335,7 @@ export const PlatformPage = () => {
                             Administrar…
                           </option>
                           {Object.entries(actions).map(([key, label]) => (
-                            <option value={key} key={key}>
+                            <option value={key} key={key} disabled={key === "cancelRenewal" && (!space.billing || space.billing.status === "cancelled" || space.billing.cancellationPending)}>
                               {label}
                             </option>
                           ))}
@@ -648,7 +655,11 @@ export const PlatformPage = () => {
               Espacio: <strong>{actionForm.workspace.name}</strong>
             </p>
             <p className="saas-muted">
-              {actionForm.action === "grantTrial"
+              {actionForm.action === "delete"
+                ? "Se eliminará el espacio con todos sus tableros, tareas, mapas y archivos. No se podrá recuperar. Se cancelarán futuras renovaciones; no se genera un reembolso."
+                : actionForm.action === "cancelRenewal"
+                ? "Se detendrán las próximas renovaciones. El equipo conservará el periodo ya pagado. No se genera un reembolso."
+                : actionForm.action === "grantTrial"
                 ? "El equipo tendrá acceso durante los meses regalados. Los cobros de una suscripción existente se pausan durante la cortesía y se reanudan después."
                 : actionForm.action === "makeFree"
                   ? "Este espacio dejará de requerir una suscripción de pago."
@@ -728,7 +739,7 @@ export const PlatformPage = () => {
                 }
               />
               <small>
-                Usa el correo de una cuenta existente para asignarle el espacio.
+                Déjalo vacío para crear tu propio espacio. Si lo asignas a otra cuenta, solo su Owner y las personas invitadas tendrán acceso al contenido.
               </small>
             </label>
             <label>
@@ -755,18 +766,8 @@ export const PlatformPage = () => {
           </form>
         </PlatformDialog>
       )}
-      {team && (
-        <WorkspaceTeam
-          workspace={team}
-          onClose={() => setTeam(null)}
-          onSaved={async () => {
-            await load();
-            await refresh();
-          }}
-        />
-      )}
       {usersOpen && (
-        <UserManagerModal isOpen onClose={() => setUsersOpen(false)} />
+        <UserManagerModal isOpen platform onClose={() => setUsersOpen(false)} />
       )}
     </section>
   );

@@ -197,7 +197,7 @@ export const OwnerSpaces = () => {
     <section className="saas-dashboard">
       <header className="dashboard-heading">
         <div>
-          <span className="eyebrow">TU CUENTA OWNER</span>
+          <span className="eyebrow">{isSuperAdmin ? "TUS ESPACIOS DE TRABAJO" : "TU CUENTA OWNER"}</span>
           <h1>Mis espacios</h1>
           <p>
             Cada equipo en su lugar. Gestiona el acceso y la suscripción de tus
@@ -212,8 +212,8 @@ export const OwnerSpaces = () => {
           >
             <RefreshCw size={16} /> Actualizar
           </button>
-          <Link className="btn btn-primary btn-sm" to="/adquirir">
-            <Plus size={16} /> Adquirir un espacio
+          <Link className="btn btn-primary btn-sm" to={isSuperAdmin ? "/plataforma?crear=1" : "/adquirir"}>
+            <Plus size={16} /> {isSuperAdmin ? "Crear espacio gratuito" : "Adquirir un espacio"}
           </Link>
         </div>
       </header>
@@ -234,6 +234,7 @@ export const OwnerSpaces = () => {
       {pendingCancellations.length > 0 && <p className="notice-banner" role="status">Los espacios eliminados ya no se pueden recuperar. Seguimos confirmando la cancelación de sus próximos cobros.</p>}
       <div className="owned-spaces">
         {managed.map((workspace) => {
+          const ownsSpace = workspace.effectiveRole === "owner" || String(workspace.ownerId?._id || workspace.ownerId) === String(user._id);
           const subscription = subscriptions.find(
             (item) =>
               String(item.workspace?._id || item.workspace) === workspace._id && item.current !== false,
@@ -331,12 +332,12 @@ export const OwnerSpaces = () => {
                 >
                   Abrir tablero <ArrowRight size={15} />
                 </button>
-                <button
+                {ownsSpace && <button
                   className="btn btn-secondary btn-sm"
                   onClick={() => setEditing(workspace)}
                 >
                   <Settings2 size={15} /> Equipo y ajustes
-                </button>
+                </button>}
               </div>
               {subscription?.checkoutUrl &&
                 ["pending", "past_due"].includes(subscription.status) && (
@@ -369,9 +370,9 @@ export const OwnerSpaces = () => {
                   Reactivar renovación
                 </button>
               )}
-              <button className="text-link muted-link" disabled={busy} onClick={() => removeSpace(workspace)}>
+              {ownsSpace && <button className="text-link muted-link" disabled={busy} onClick={() => removeSpace(workspace)}>
                 <Trash2 size={15} /> Eliminar espacio
-              </button>
+              </button>}
             </article>
           );
         })}
@@ -405,11 +406,10 @@ export const OwnerSpaces = () => {
           <Layers size={40} />
           <h2>El siguiente proyecto empieza con un espacio.</h2>
           <p>
-            Adquiere tu primer espacio y después invita a tu equipo sin costo
-            adicional.
+            {isSuperAdmin ? "Crea un espacio gratuito para tu equipo. Los espacios de clientes se administran desde Plataforma, sin acceder a su contenido." : "Adquiere tu primer espacio y después invita a tu equipo sin costo adicional."}
           </p>
-          <Link to="/adquirir" className="btn btn-primary">
-            Crear mi primer espacio
+          <Link to={isSuperAdmin ? "/plataforma?crear=1" : "/adquirir"} className="btn btn-primary">
+            {isSuperAdmin ? "Crear espacio gratuito" : "Crear mi primer espacio"}
             <ArrowRight size={16} />
           </Link>
         </div>
