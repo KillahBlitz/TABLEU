@@ -10,7 +10,13 @@ export function billingHandler(handler) {
   return async (req, res, next) => {
     try { await handler(req, res); }
     catch (error) {
-      if (error instanceof BillingError) return res.status(error.status).json({ message: error.message, code: error.code });
+      if (error instanceof BillingError) {
+        const technical = /^(PROVIDER_|PAYMENT_|INVOICE_|PRICE_|STATUS_|PAYMENTS_UNAVAILABLE|INVALID_PAYER_EMAIL|CHECKOUT_CONFIRMING|DUPLICATE_PROVIDER_SUBSCRIPTION|COUPON_PAYMENT_REVIEW)/.test(error.code || '');
+        const message = technical
+          ? 'Ocurrió un problema al confirmar tu pago. Si ya se descontó, no vuelvas a pagar. Consulta su estado en unos minutos.'
+          : error.message;
+        return res.status(error.status).json({ message, code: error.code });
+      }
       if (error.code === 11000) return res.status(409).json({ message: 'La operación ya existe; actualiza e inténtalo de nuevo.' });
       next(error);
     }
@@ -52,7 +58,8 @@ export const reviewSubscription = billingHandler(async (req, res) => {
 });
 export const retryCheckout = billingHandler(async (req, res) => {
   const existing = await ownedSubscription(req);
-  if (existing.paidCycles || existing.removalRequestedAt) throw new BillingError('La compra ya no admite otro intento de pago.', 409);
+  if (existing.removalRequestedAt) throw new BillingError('La compra ya no admite otro intento de pago.', 409);
+  if (existing.paidCycles) return res.json({ subscription: await serializeSubscription(existing) });
   res.json(await billingService().checkout(req.user, { name: existing.workspaceName, plan: existing.plan,
     requestId: existing.requestId, couponCode: existing.coupon?.code }));
 });

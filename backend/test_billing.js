@@ -88,7 +88,16 @@ try {
   remotes.get(subscription.providerId).status = 'authorized';
   await billing.reconcile(subscription._id);
   assert.equal(await Workspace.findById(subscription.workspaceId), null, 'Authorization alone never provisions a workspace');
+  const createsBeforeReturn = createCount;
+  const returnedCheckout = await billing.checkout(winner, input);
+  assert.equal(returnedCheckout.checkoutUrl, undefined, 'A returning buyer is not redirected to pay an already authorized mandate');
+  assert.equal(returnedCheckout.subscription.canContinuePayment, false);
+  assert.equal(createCount, createsBeforeReturn);
   const p1 = await addPayment(subscription, { amount: 135, date: instant });
+  failNextUpdate = true;
+  await assert.rejects(billing.reconcile(subscription._id), error => error.code === 'PROVIDER_503');
+  assert.equal((await Workspace.findById(subscription.workspaceId)).status, 'active', 'A failed future price update does not withhold the paid workspace');
+  assert.equal((await Subscription.findById(subscription._id)).paidCycles, 1);
   await billing.reconcile(subscription._id);
   subscription = await Subscription.findById(subscription._id);
   assert.equal(subscription.paidCycles, 1);
@@ -108,6 +117,7 @@ try {
   failNextUpdate = true;
   await assert.rejects(billing.reconcile(subscription._id), error => error.code === 'PROVIDER_503');
   assert.equal((await Subscription.findById(subscription._id)).lastError, 'PROVIDER_503');
+  assert.equal((await Workspace.findById(subscription.workspaceId)).paidUntil.toISOString(), '2027-03-05T12:00:00.000Z', 'Verified renewal extends access even when its next price update must retry');
   await billing.reconcile(subscription._id);
   subscription = await Subscription.findById(subscription._id);
   assert.equal(subscription.paidCycles, 2);

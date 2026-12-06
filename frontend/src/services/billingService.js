@@ -48,7 +48,7 @@ export const paymentUrl = (value) => {
   return url.href;
 };
 export const subscriptionLabels = {
-  pending: "Pago pendiente",
+  pending: "Pendiente de confirmación",
   authorized: "Suscripción autorizada",
   active: "Activa",
   paused: "Pausada",
@@ -57,4 +57,21 @@ export const subscriptionLabels = {
   review: "En revisión",
   suspended: "Suspendida",
   closed: "Cerrada",
+};
+
+export const billingErrorMessage = (error) => {
+  const code = error?.data?.code || error?.code || "";
+  if (/^(PROVIDER_|PAYMENT_|INVOICE_|PRICE_|STATUS_|PAYMENTS_UNAVAILABLE|INVALID_PAYER_EMAIL|CHECKOUT_CONFIRMING|DUPLICATE_PROVIDER_SUBSCRIPTION|COUPON_PAYMENT_REVIEW)/.test(code) || error?.status >= 500) {
+    return "Ocurrió un problema al confirmar tu pago. Si ya se descontó, no vuelvas a pagar. Consulta su estado en unos minutos.";
+  }
+  return error?.message || "No pudimos completar la solicitud. Inténtalo más tarde.";
+};
+export const canContinuePurchase = (purchase) => purchase.canContinuePayment ??
+  (purchase.status === "pending" && !purchase.needsReview && !purchase.creationErrorCode && !purchase.paidCycles && !purchase.removalPending);
+export const purchaseLabel = (purchase) => {
+  if (purchase.removalPending) return "Cancelación en proceso";
+  if (purchase.status === "cancelled") return "Compra cancelada";
+  if (purchase.creationErrorCode && canContinuePurchase(purchase)) return "No se pudo iniciar el pago";
+  if (purchase.needsReview || purchase.status === "review") return "Estamos revisando tu pago";
+  return "Estamos confirmando tu pago";
 };

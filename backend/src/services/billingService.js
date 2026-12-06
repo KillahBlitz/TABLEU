@@ -23,16 +23,20 @@ export function serializeCoupon(coupon) {
 }
 export async function serializeSubscription(subscription) {
   const workspace = await Workspace.findById(subscription.workspaceId).select('name status accessType paidUntil trialUntil ownerId deleting billingSubscriptionId').lean();
+  const canContinuePayment = subscription.status === 'pending' && !subscription.paidCycles &&
+    !subscription.removalRequestedAt && subscription.desiredStatus !== 'canceled' &&
+    (!subscription.lastError || Boolean(subscription.creationRejectedAt));
   return { _id: subscription._id, workspace: workspaceVisible(workspace) ? workspace : null,
     workspaceName: subscription.workspaceName, renewalOf: subscription.renewalOf,
     current: String(workspace?.billingSubscriptionId) === String(subscription._id),
     purchasePending: !subscription.paidCycles && !subscription.removedAt,
     removalPending: Boolean(subscription.removalRequestedAt && !subscription.removedAt),
     creationErrorCode: subscription.creationErrorCode,
+    canContinuePayment,
     plan: subscription.plan, currency: subscription.currency,
     status: subscription.status, paidCycles: subscription.paidCycles, paidUntil: subscription.paidUntil,
     nextAmount: subscription.nextAmountCents / 100, nextPaymentAt: subscription.nextPaymentAt,
-    checkoutUrl: subscription.status === 'pending' && !subscription.removalRequestedAt && subscription.desiredStatus !== 'canceled' ? subscription.checkoutUrl : undefined,
+    checkoutUrl: canContinuePayment ? subscription.checkoutUrl : undefined,
     autoResumeAt: subscription.resumeAt, cancellationPending: subscription.desiredStatus === 'canceled' && subscription.status !== 'cancelled',
     needsReview: Boolean(subscription.lastError), createdAt: subscription.createdAt };
 }
@@ -251,6 +255,12 @@ export function createBillingService({ client = createMercadoPagoClient(), now =
         locked.creationRejectedAt = undefined;
         const remote = await ensureProviderSubscription(locked);
         if (!remote) throw new BillingError('Este enlace de compra venció. Inicia una nueva compra.', 409, 'CHECKOUT_EXPIRED');
+        // Recheck an existing mandate before sending the buyer back to checkout.
+        // A completed payment must never be presented as another purchase attempt.
+        if (remote.status !== 'pending') {
+          await reconcileLocked(locked);
+          return { subscription: await serializeSubscription(locked) };
+        }
         locked.lastError = undefined;
         locked.nextReconcileAt = new Date(now().getTime() + 60000);
         await persistSubscription(locked);
@@ -367,7 +377,6 @@ export function createBillingService({ client = createMercadoPagoClient(), now =
       }
     }
     if (remote.status === 'authorized') {
-      remote = await applyNextPrice(subscription, remote);
       // A later pause made by the subscriber in Mercado Pago must remain paused.
       if (subscription.desiredStatus === 'authorized') subscription.desiredStatus = undefined;
     }
@@ -412,6 +421,13 @@ export function createBillingService({ client = createMercadoPagoClient(), now =
         await Workspace.updateOne({ _id: workspace._id, status: workspace.status }, update);
         notifyWorkspace(workspace._id);
       }
+    }
+    // A future renewal update must not withhold access to an already verified payment.
+    // If it fails, reconcile() persists the error and the worker retries the price change.
+    if (remote.status === 'authorized') {
+      remote = await applyNextPrice(subscription, remote);
+      subscription.providerAmountCents = amountCents(remote.auto_recurring.transaction_amount);
+      await persistSubscription(subscription);
     }
     return subscription;
   }

@@ -49,6 +49,8 @@ function providerRejection(status, payload) {
   if ([401, 403].includes(status)) return ['INVALID_CREDENTIALS',
     'Mercado Pago rechazó las credenciales de cobro. La administración de TABLEU debe revisar la configuración de este entorno.'];
   if ([400, 422].includes(status)) {
+    if (/invalid value for (limit|offset)/.test(details)) return ['INVALID_PAGINATION',
+      'No se pudo consultar el historial de pagos.'];
     if (/payer/.test(details) && /collector/.test(details) && /real/.test(details) && /test/.test(details)) {
       return ['TEST_LIVE_MISMATCH', 'Mercado Pago rechazó la mezcla de cuentas reales y de prueba. Para un pago de prueba, tanto el comprador como el vendedor deben ser cuentas de prueba.'];
     }
@@ -67,7 +69,7 @@ function providerRejection(status, payload) {
 }
 
 export function createMercadoPagoClient({ fetchImpl = globalThis.fetch, config = paymentConfiguration() } = {}) {
-  async function request(path, { method = 'GET', body, idempotencyKey } = {}) {
+  async function request(path, { method = 'GET', body, idempotencyKey, operation } = {}) {
     assertPaymentsAvailable(config);
     let response;
     try { response = await fetchImpl(API_ORIGIN + path, {
@@ -87,9 +89,10 @@ export function createMercadoPagoClient({ fetchImpl = globalThis.fetch, config =
       const status = [400, 422].includes(response.status) ? 422 : [401, 403, 404].includes(response.status) ? 424 : 502;
       const error = new BillingError(message, status, `PROVIDER_${response.status}`);
       error.providerReason = reason;
+      error.providerOperation = operation;
       // Only a definite rejection permits another creation with the same request id.
       error.creationRejected = [400, 401, 403, 404, 422].includes(response.status);
-      console.warn('TABLEU Mercado Pago:', error.code, reason);
+      console.warn('TABLEU Mercado Pago:', operation, error.code, reason);
       throw error;
     }
     try { return await response.json(); } catch { throw new BillingError('Respuesta de Mercado Pago no válida.', 502, 'PROVIDER_RESPONSE'); }
@@ -97,20 +100,26 @@ export function createMercadoPagoClient({ fetchImpl = globalThis.fetch, config =
   const id = value => encodeURIComponent(String(value));
   return {
     config,
-    create: (body, key) => request('/preapproval', { method: 'POST', body, idempotencyKey: key }),
-    get: value => request('/preapproval/' + id(value)),
-    update: (value, body, key) => request('/preapproval/' + id(value), { method: 'PUT', body, idempotencyKey: key }),
-    payment: value => request('/v1/payments/' + id(value)),
-    invoice: value => request('/authorized_payments/' + id(value)),
-    findByReference: reference => request('/preapproval/search?external_reference=' + id(reference)),
+    create: (body, key) => request('/preapproval', { method: 'POST', body, idempotencyKey: key, operation: 'CREATE_SUBSCRIPTION' }),
+    get: value => request('/preapproval/' + id(value), { operation: 'GET_SUBSCRIPTION' }),
+    update: (value, body, key) => request('/preapproval/' + id(value), { method: 'PUT', body, idempotencyKey: key, operation: 'UPDATE_SUBSCRIPTION' }),
+    payment: value => request('/v1/payments/' + id(value), { operation: 'GET_PAYMENT' }),
+    invoice: value => request('/authorized_payments/' + id(value), { operation: 'GET_INVOICE' }),
+    findByReference: reference => request('/preapproval/search?external_reference=' + id(reference), { operation: 'SEARCH_SUBSCRIPTIONS' }),
     async invoices(preapprovalId, beforePage = async () => {}) {
       const all = [];
-      for (let offset = 0; offset < 10000; offset += 100) {
+      // The subscription invoice API rejects 20 and 100; use its supported page size.
+      for (let offset = 0; offset < 10000;) {
         await beforePage();
-        const data = await request(`/authorized_payments/search?preapproval_id=${id(preapprovalId)}&limit=100&offset=${offset}`);
-        if (!Array.isArray(data.results)) throw new BillingError('Facturas del proveedor no válidas.', 502, 'PROVIDER_RESPONSE');
+        const data = await request(`/authorized_payments/search?preapproval_id=${id(preapprovalId)}&limit=10&offset=${offset}`, { operation: 'SEARCH_INVOICES' });
+        const total = data.paging?.total;
+        if (!Array.isArray(data.results) || !Number.isSafeInteger(total) || total < 0 ||
+            data.paging.offset !== offset || (!data.results.length && offset < total)) {
+          throw new BillingError('Facturas del proveedor no válidas.', 502, 'PROVIDER_RESPONSE');
+        }
         all.push(...data.results);
-        if (all.length >= (data.paging?.total ?? all.length) || data.results.length === 0) return all;
+        if (all.length >= total) return all;
+        offset += data.results.length;
       }
       throw new BillingError('El historial requiere una revisión administrativa.', 502, 'INVOICE_LIMIT');
     }

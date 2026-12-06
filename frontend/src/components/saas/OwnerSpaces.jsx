@@ -13,10 +13,13 @@ import { useAuth } from "../../context/AuthContext";
 import { useWorkspace } from "../../context/WorkspaceContext";
 import {
   billingService,
+  billingErrorMessage,
+  canContinuePurchase,
   formatDate,
   money,
   paymentUrl,
   subscriptionLabels,
+  purchaseLabel,
 } from "../../services/billingService";
 import { workspaceAccessMessage } from "../../services/workspaceAccess";
 import { WorkspaceTeam } from "./WorkspaceTeam";
@@ -42,12 +45,15 @@ export const OwnerSpaces = () => {
   useEffect(() => {
     let alive = true;
     load().catch((err) => {
-      if (alive) setError(err.message);
+      if (alive) setError(billingErrorMessage(err));
     });
     if (!params.get("subscription"))
       return () => {
         alive = false;
       };
+    billingService.review(params.get("subscription"))
+      .then(() => { if (alive) return load(); })
+      .catch(err => { if (alive) setError(billingErrorMessage(err)); });
     let attempts = 0;
     const timer = setInterval(() => {
       if (++attempts >= 15) {
@@ -67,7 +73,7 @@ export const OwnerSpaces = () => {
     try {
       await load();
     } catch (err) {
-      setError(err.message);
+      setError(billingErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -88,7 +94,7 @@ export const OwnerSpaces = () => {
         "Renovación cancelada. Conservas el periodo ya pagado y puedes reactivarla desde este espacio.",
       );
     } catch (err) {
-      setError(err.message);
+      setError(billingErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -102,10 +108,14 @@ export const OwnerSpaces = () => {
       if (result.checkoutUrl) window.location.assign(paymentUrl(result.checkoutUrl));
       else {
         await load();
-        setNotice(result.message || success || "Estado actualizado.");
+        setNotice(result.message || success || (result.subscription?.paidCycles
+          ? "Tu pago está confirmado. Ya puedes entrar a tu espacio."
+          : result.subscription?.purchasePending
+            ? "Estamos confirmando tu pago. Si ya se descontó, no necesitas pagar de nuevo."
+            : "Estado actualizado."));
       }
     } catch (err) {
-      setError(err.message);
+      setError(billingErrorMessage(err));
       await load().catch(() => {});
     } finally {
       setBusy(false);
@@ -169,13 +179,12 @@ export const OwnerSpaces = () => {
           </Link>
         </div>
       </header>
-      {params.get("subscription") && (
+      {params.get("subscription") && !error && !subscriptions.some(item => item._id === params.get("subscription") && item.paidCycles > 0) && (
         <div className="notice-banner">
           <CreditCard size={19} />
           <span>
-            Estamos consultando la confirmación de Mercado Pago. Volver desde la
-            página de pago no activa el espacio por sí solo; aparecerá
-            disponible cuando se confirme el cobro.
+            Estamos confirmando tu pago. Tu espacio aparecerá aquí cuando esté
+            listo. Si ya se descontó, no necesitas pagar de nuevo.
           </span>
         </div>
       )}
@@ -307,7 +316,7 @@ export const OwnerSpaces = () => {
                           paymentUrl(subscription.checkoutUrl),
                         );
                       } catch (err) {
-                        setError(err.message);
+                        setError(billingErrorMessage(err));
                       }
                     }}
                   >
@@ -338,17 +347,17 @@ export const OwnerSpaces = () => {
       {pendingPurchases.length > 0 && (
         <section aria-labelledby="pending-purchases-title">
           <h2 id="pending-purchases-title">Compras pendientes</h2>
-          <p className="saas-muted">Estos intentos todavía no habilitan un espacio. Puedes consultar el pago, continuarlo o descartar la compra.</p>
+          <p className="saas-muted">Tu espacio estará disponible cuando confirmemos el pago. Si ya se descontó, consulta su estado sin volver a pagar.</p>
           <div className="owned-spaces">
             {pendingPurchases.map(purchase => (
               <article className="owned-space-card" key={purchase._id}>
                 <h3>{purchase.workspaceName || purchase.workspace?.name}</h3>
-                <p>{purchase.removalPending ? "Cancelación en proceso de confirmación" : purchase.creationErrorCode ? "La compra necesita revisión" : subscriptionLabels[purchase.status]}</p>
+                <p>{purchaseLabel(purchase)}</p>
                 {purchase.renewalOf && <p className="saas-muted">Reactivación de un espacio existente.</p>}
                 {purchase.removalPending ? <p>Seguimos comprobando que Mercado Pago haya detenido los cobros.</p> : (
                   <div className="space-actions">
                     <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => perform(() => billingService.review(purchase._id))}>Consultar estado</button>
-                    {purchase.status !== "cancelled" && <button className="btn btn-primary btn-sm" disabled={busy || purchase.status === "review"} onClick={() => perform(() => billingService.retry(purchase._id))}>{purchase.checkoutUrl ? "Continuar pago" : "Reintentar pago"}</button>}
+                    {canContinuePurchase(purchase) && <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => perform(() => billingService.retry(purchase._id))}>{purchase.checkoutUrl ? "Continuar pago" : "Reintentar pago"}</button>}
                     <button className="text-link muted-link" disabled={busy} onClick={() => {
                       if (window.confirm(`¿Descartar la compra de “${purchase.workspaceName}”? Se cancelará cualquier suscripción asociada a este intento.`)) perform(() => billingService.discard(purchase._id));
                     }}>Descartar compra</button>
@@ -359,7 +368,7 @@ export const OwnerSpaces = () => {
           </div>
         </section>
       )}
-      {!managed.length && (
+      {!managed.length && !pendingPurchases.length && (
         <div className="saas-empty">
           <Layers size={40} />
           <h2>El siguiente proyecto empieza con un espacio.</h2>

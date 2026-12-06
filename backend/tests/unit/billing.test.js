@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { addMonths, basePriceCents, normalizeCouponCode, priceCents, quotePlan, validateCouponInput } from '../../src/services/billingPricing.js';
+import { addMonths, basePriceCents, BillingError, normalizeCouponCode, priceCents, quotePlan, validateCouponInput } from '../../src/services/billingPricing.js';
+import { billingHandler } from '../../src/controllers/billingController.js';
 import { checkoutPayerEmail, createMercadoPagoClient, paymentConfiguration, validateCheckoutUrl, validateWebhookSignature } from '../../src/services/mercadoPago.js';
 
 test('monthly loyalty prices and annual recurrence are computed exclusively in cents', () => {
@@ -102,6 +103,7 @@ test('provider validation reasons are actionable while raw provider data stays p
     ['payer_email is invalid', 'INVALID_PAYER_EMAIL'],
     ['back_url is required', 'INVALID_BACK_URL'],
     ['auto_recurring.transaction_amount is invalid', 'INVALID_RECURRENCE'],
+    ['Invalid value for limit', 'INVALID_PAGINATION'],
     ['Unrecognized validation', 'REQUEST_REJECTED']
   ];
   for (const [message, reason] of cases) {
@@ -119,4 +121,41 @@ test('provider validation reasons are actionable while raw provider data stays p
     }
   }
   assert.ok(!JSON.stringify(warnings.mock.calls).includes('private'));
+});
+
+test('invoice search uses supported pages and retrieves every payment without skipping capped pages', async () => {
+  const calls = [], expected = Array.from({ length: 23 }, (_, index) => ({ id: index + 1 }));
+  let guards = 0;
+  const client = createMercadoPagoClient({ config: { available: true, token: 'private' }, fetchImpl: async url => {
+    const query = new URL(url).searchParams;
+    assert.equal(query.get('preapproval_id'), 'subscription-id');
+    assert.equal(query.get('limit'), '10');
+    const offset = Number(query.get('offset'));
+    calls.push(offset);
+    // A provider may cap a requested page; the next offset follows the actual rows.
+    return new Response(JSON.stringify({ paging: { offset, limit: 5, total: 23 }, results: expected.slice(offset, offset + 5) }));
+  } });
+  assert.deepEqual(await client.invoices('subscription-id', async () => { guards++; }), expected);
+  assert.deepEqual(calls, [0, 5, 10, 15, 20]);
+  assert.equal(guards, calls.length);
+});
+
+test('an incomplete invoice history fails instead of treating missing payments as unpaid', async () => {
+  for (const data of [{ results: [] }, { paging: { offset: 0, total: 1 }, results: [] }, { paging: { offset: 10, total: 11 }, results: [{ id: 1 }] }]) {
+    const client = createMercadoPagoClient({ config: { available: true }, fetchImpl: async () => new Response(JSON.stringify(data)) });
+    await assert.rejects(client.invoices('subscription-id'), error => error.code === 'PROVIDER_RESPONSE');
+  }
+});
+
+test('billing responses show customer guidance rather than development diagnostics', async () => {
+  for (const code of ['PROVIDER_400', 'PAYMENT_ENVIRONMENT', 'INVOICE_MISMATCH', 'PRICE_NOT_APPLIED', 'CHECKOUT_CONFIRMING']) {
+    let status, body;
+    await billingHandler(async () => { throw new BillingError('Technical sandbox credentials detail', 422, code); })({}, {
+      status(value) { status = value; return this; }, json(value) { body = value; }
+    }, error => { throw error; });
+    assert.equal(status, 422);
+    assert.equal(body.code, code);
+    assert.match(body.message, /no vuelvas a pagar/);
+    assert.doesNotMatch(body.message, /Technical|sandbox|credenciales|producción/);
+  }
 });

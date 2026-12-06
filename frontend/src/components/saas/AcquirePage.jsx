@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft,
   ArrowRight,
@@ -13,6 +13,7 @@ import {
 import { useAuth } from "../../context/AuthContext";
 import {
   billingService,
+  billingErrorMessage,
   money,
   paymentUrl,
 } from "../../services/billingService";
@@ -21,6 +22,7 @@ import { SessionUnavailable } from "../common/SessionUnavailable";
 
 export const AcquirePage = () => {
   const [params] = useSearchParams();
+  const navigate = useNavigate();
   const { user, loading, sessionError, retrySession, registerOwner, becomeOwner, isOwner, isSuperAdmin } =
     useAuth();
   const [step, setStep] = useState(1);
@@ -123,9 +125,10 @@ export const AcquirePage = () => {
         ...(couponCode ? { couponCode } : {}),
         requestId: requestKey.current.value,
       });
-      window.location.assign(paymentUrl(result.checkoutUrl));
+      if (result.checkoutUrl) window.location.assign(paymentUrl(result.checkoutUrl));
+      else navigate(`/espacios?subscription=${encodeURIComponent(result.subscription._id)}`);
     } catch (err) {
-      setError(err.message);
+      setError(billingErrorMessage(err));
       setConfirming(["CHECKOUT_CONFIRMING", "PROVIDER_TIMEOUT", "PROVIDER_NETWORK", "PROVIDER_RESPONSE"].includes(err.data?.code));
       setBusy(false);
     }
