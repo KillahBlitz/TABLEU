@@ -2,19 +2,14 @@ import { randomBytes } from 'node:crypto';
 import Invitation from '../models/Invitation.js';
 import { hashToken } from '../services/authSession.js';
 import { effectiveWorkspaceRole, workspaceAvailable, canAccessWorkspace, workspaceUsers, workspaceUserView } from '../middlewares/workspaceMiddleware.js';
-import path from 'node:path';
-import { uploadDir } from '../config/storage.js';
 import mongoose from 'mongoose';
-import { unlink } from 'node:fs/promises';
 import Workspace from '../models/Workspace.js';
 import User from '../models/User.js';
-import Story from '../models/Story.js';
-import Epic from '../models/Epic.js';
-import Sprint from '../models/Sprint.js';
-import Sitemap from '../models/Sitemap.js';
-import Attendance from '../models/Attendance.js';
-import Upload from '../models/Upload.js';
 import { getIO } from '../socket.js';
+import Subscription from '../models/Subscription.js';
+import { billingService } from '../services/billingService.js';
+import { BillingError } from '../services/billingPricing.js';
+import { purgeWorkspace, workspaceVisible } from '../services/workspaceLifecycle.js';
 
 export const workspaceRoom = id => `workspace:${id}`;
 
@@ -46,7 +41,7 @@ export const getWorkspaces = async (req, res, next) => {
   try {
     const filter = req.user.role === 'superAdmin' ? {} : { $or: [{ members: req.user._id }, { ownerId: req.user._id }], deleting: false };
     const spaces = await Workspace.find(filter).sort({ createdAt: 1, _id: 1 });
-    res.set('Cache-Control', 'no-store').json(spaces.map(space => summary(req.user, space)));
+    res.set('Cache-Control', 'no-store').json(spaces.filter(workspaceVisible).map(space => summary(req.user, space)));
   } catch (error) { next(error); }
 };
 export const createWorkspace = async (req, res, next) => {
@@ -87,23 +82,25 @@ export const updateWorkspace = async (req, res, next) => {
 export const deleteWorkspace = async (req, res, next) => {
   try {
     const existing = await Workspace.findById(req.params.id);
-    if (existing?.billingSubscriptionId) return res.status(409).json({ message: 'Da de baja el espacio desde Plataforma para cancelar sus cobros y conservar el historial.' });
-    // A failed cleanup can be retried; a deleting area immediately stops admitting requests.
-    const workspace = await Workspace.findByIdAndUpdate(req.params.id, { deleting: true }, { new: true });
-    if (!workspace) return res.status(404).json({ message: 'Área de trabajo no encontrada.' });
-    disconnectWorkspace(workspace._id);
-    const filter = { workspaceId: workspace._id };
-    const uploads = await Upload.find(filter);
-    for (const file of uploads) {
-      await unlink(path.join(uploadDir, path.basename(file.filename))).catch(error => {
-        if (error.code !== 'ENOENT') throw error;
-      });
+    if (!existing) return res.status(404).json({ message: 'Espacio no encontrado.' });
+    if (req.user.role !== 'superAdmin' && String(existing.ownerId) !== String(req.user._id)) return res.status(403).json({ message: 'Solo el propietario puede eliminar este espacio.' });
+    // Stop new access and renewal attempts before cancelling all associated mandates.
+    await Workspace.updateOne({ _id: existing._id }, { $set: { deleting: true } });
+    disconnectWorkspace(existing._id);
+    const subscriptions = await Subscription.find({ workspaceId: existing._id, removedAt: null }).sort({ createdAt: -1 });
+    let pending = false;
+    for (const subscription of subscriptions) {
+      const result = await billingService().remove(subscription._id, 'workspace');
+      if (!result.removedAt) pending = true;
     }
-    for (const Model of [Story, Epic, Sprint, Sitemap, Attendance, Upload]) await Model.deleteMany(filter);
-    await Invitation.deleteMany({ workspaceId: workspace._id });
-    await Workspace.deleteOne({ _id: workspace._id });
-    res.json({ message: 'Área de trabajo eliminada.' });
-  } catch (error) { next(error); }
+    if (!pending) await purgeWorkspace(existing._id);
+    res.status(pending ? 202 : 200).json({ pending, message: pending
+      ? 'El espacio se está eliminando. La cancelación de sus cobros seguirá comprobándose automáticamente.'
+      : 'Espacio eliminado. Se conserva el historial de pagos.' });
+  } catch (error) {
+    if (error instanceof BillingError) return res.status(error.status).json({ message: error.message, code: error.code });
+    next(error);
+  }
 };
 
 export const listMembers = async (req, res, next) => {

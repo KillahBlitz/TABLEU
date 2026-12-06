@@ -5,6 +5,11 @@ export const billingService = {
   checkout: (body) => api.post("/billing/checkout", body),
   subscriptions: () => api.get("/billing/subscriptions"),
   cancel: (id) => api.post(`/billing/subscriptions/${id}/cancel`, {}),
+  review: (id) => api.post(`/billing/subscriptions/${id}/review`, {}),
+  retry: (id) => api.post(`/billing/subscriptions/${id}/retry`, {}),
+  restart: (id, requestId) => api.post(`/billing/subscriptions/${id}/restart`, { requestId }),
+  discard: (id) => api.delete(`/billing/subscriptions/${id}`),
+  deleteWorkspace: (id) => api.delete(`/workspaces/${id}`),
 };
 export const money = (value) =>
   new Intl.NumberFormat("es-MX", {

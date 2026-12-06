@@ -15,7 +15,7 @@ router.post('/', requireSuperAdmin, createWorkspace);
 router.post('/join', rateLimit('join', 30, 3600000, clientIp), joinWorkspace);
 router.put('/:id', requireWorkspaceManager, updateWorkspace);
 router.patch('/:id', requireWorkspaceManager, updateWorkspace);
-router.delete('/:id', requireSuperAdmin, deleteWorkspace);
+router.delete('/:id', deleteWorkspace);
 router.get('/:id/members', requireWorkspaceManager, listMembers);
 router.patch('/:id/members/:userId', requireWorkspaceManager, changeMember);
 router.delete('/:id/members/:userId', requireWorkspaceManager, changeMember);

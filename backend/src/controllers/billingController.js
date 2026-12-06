@@ -23,9 +23,12 @@ export const getCatalog = (_req, res) => {
   ] });
 };
 export const quote = billingHandler(async (req, res) => res.json(await billingService().quote(req.body.plan, req.body.couponCode)));
-export const checkout = billingHandler(async (req, res) => res.status(201).json(await billingService().checkout(req.user, req.body)));
+export const checkout = billingHandler(async (req, res) => {
+  try { res.status(201).json(await billingService().checkout(req.user, req.body)); }
+  catch (error) { console.warn('TABLEU checkout:', error instanceof BillingError ? error.code : error.name); throw error; }
+});
 export const listSubscriptions = billingHandler(async (req, res) => {
-  const subscriptions = await Subscription.find({ ownerId: req.user._id }).sort({ createdAt: -1 }).limit(200);
+  const subscriptions = await Subscription.find({ ownerId: req.user._id, removedAt: null }).sort({ createdAt: -1 }).limit(200);
   res.set('Cache-Control', 'no-store').json(await Promise.all(subscriptions.map(serializeSubscription)));
 });
 const ownedSubscription = async req => {
@@ -41,6 +44,26 @@ export const cancelSubscription = billingHandler(async (req, res) => {
   const existing = await ownedSubscription(req);
   const subscription = await billingService().setStatus(existing._id, 'canceled');
   res.json({ subscription: await serializeSubscription(subscription) });
+});
+export const reviewSubscription = billingHandler(async (req, res) => {
+  const existing = await ownedSubscription(req);
+  const subscription = await billingService().reconcile(existing._id);
+  res.json({ subscription: await serializeSubscription(subscription) });
+});
+export const retryCheckout = billingHandler(async (req, res) => {
+  const existing = await ownedSubscription(req);
+  if (existing.paidCycles || existing.removalRequestedAt) throw new BillingError('La compra ya no admite otro intento de pago.', 409);
+  res.json(await billingService().checkout(req.user, { name: existing.workspaceName, plan: existing.plan,
+    requestId: existing.requestId, couponCode: existing.coupon?.code }));
+});
+export const restartSubscription = billingHandler(async (req, res) => {
+  res.status(201).json(await billingService().restart(req.user, await ownedSubscription(req), req.body));
+});
+export const deletePurchase = billingHandler(async (req, res) => {
+  const existing = await ownedSubscription(req);
+  const subscription = await billingService().remove(existing._id, 'purchase');
+  res.status(subscription.removedAt ? 200 : 202).json({ pending: !subscription.removedAt,
+    message: subscription.removedAt ? 'Compra descartada.' : 'La cancelación está pendiente de confirmación. Se seguirá comprobando automáticamente.' });
 });
 export const webhook = billingHandler(async (req, res) => {
   const config = paymentConfiguration();

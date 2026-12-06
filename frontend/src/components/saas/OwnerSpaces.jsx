@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowRight,
@@ -7,6 +7,7 @@ import {
   Plus,
   RefreshCw,
   Settings2,
+  Trash2,
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import { useWorkspace } from "../../context/WorkspaceContext";
@@ -28,6 +29,7 @@ export const OwnerSpaces = () => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const restartKeys = useRef({});
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const load = useCallback(async () => {
@@ -73,7 +75,7 @@ export const OwnerSpaces = () => {
   const cancel = async (subscription) => {
     if (
       !window.confirm(
-        `¿Cancelar la siguiente renovación de “${subscription.workspace?.name || "este espacio"}”? Conservarás el acceso durante el periodo ya pagado. Para reactivar este mismo espacio después, tendrás que contactar a la administración de TABLEU.`,
+        `¿Cancelar la siguiente renovación de “${subscription.workspace?.name || "este espacio"}”? Conservarás el periodo ya pagado. Podrás reactivar la renovación con una nueva autorización de pago y las tarifas iniciales del plan.`,
       )
     )
       return;
@@ -83,7 +85,7 @@ export const OwnerSpaces = () => {
       await billingService.cancel(subscription._id);
       await load();
       setNotice(
-        "Renovación cancelada. El periodo ya pagado se conserva. Para reactivar este espacio después, contacta a la administración de TABLEU.",
+        "Renovación cancelada. Conservas el periodo ya pagado y puedes reactivarla desde este espacio.",
       );
     } catch (err) {
       setError(err.message);
@@ -91,6 +93,38 @@ export const OwnerSpaces = () => {
       setBusy(false);
     }
   };
+  const perform = async (operation, success) => {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await operation();
+      if (result.checkoutUrl) window.location.assign(paymentUrl(result.checkoutUrl));
+      else {
+        await load();
+        setNotice(result.message || success || "Estado actualizado.");
+      }
+    } catch (err) {
+      setError(err.message);
+      await load().catch(() => {});
+    } finally {
+      setBusy(false);
+    }
+  };
+  const removeSpace = workspace => {
+    if (!window.confirm(`¿Eliminar “${workspace.name}” y todos sus tableros, tareas y archivos? Esta acción no se puede deshacer. También se cancelarán sus próximas renovaciones; no se solicita un reembolso del periodo pagado.`)) return;
+    return perform(() => billingService.deleteWorkspace(workspace._id));
+  };
+  const restart = subscription => {
+    const price = subscription.plan === "annual" ? "$1,200 MXN cada año" : "$150 el primer mes, $130 el segundo, $110 el tercero y $100 mensuales desde el cuarto";
+    if (!window.confirm(`¿Reactivar la renovación de “${subscription.workspace?.name}”? Autorizarás una nueva suscripción de ${price}. Se conserva el tiempo que ya pagaste. Continuarás en Mercado Pago para autorizar los cobros automáticos.`)) return;
+    const key = `tableu_restart_${subscription._id}`;
+    try { restartKeys.current[key] ||= sessionStorage.getItem(key); } catch {}
+    restartKeys.current[key] ||= crypto.randomUUID();
+    try { sessionStorage.setItem(key, restartKeys.current[key]); } catch {}
+    return perform(() => billingService.restart(subscription._id, restartKeys.current[key]));
+  };
+  const pendingPurchases = subscriptions.filter(item => item.purchasePending || item.removalPending);
   const managed = workspaces.filter(
     (workspace) =>
       isSuperAdmin ||
@@ -149,7 +183,7 @@ export const OwnerSpaces = () => {
         {managed.map((workspace) => {
           const subscription = subscriptions.find(
             (item) =>
-              String(item.workspace?._id || item.workspace) === workspace._id,
+              String(item.workspace?._id || item.workspace) === workspace._id && item.current !== false,
           );
           return (
             <article className="owned-space-card" key={workspace._id}>
@@ -213,8 +247,8 @@ export const OwnerSpaces = () => {
               {subscription?.status === "cancelled" && (
                 <p className="space-access-note">
                   No habrá nuevas renovaciones. Conservas el periodo ya pagado.
-                  Para reactivar este espacio después, contacta a la
-                  administración de TABLEU.
+                  Al reactivar el plan mensual, los cobros comienzan de nuevo en
+                  $150, $130, $110 y después $100 MXN.
                 </p>
               )}
               {subscription?.cancellationPending && (
@@ -280,10 +314,42 @@ export const OwnerSpaces = () => {
                   Cancelar renovación
                 </button>
               )}
+              {subscription?.status === "cancelled" && workspace.status === "active" && (
+                <button className="btn btn-secondary btn-sm" disabled={busy || pendingPurchases.some(item => String(item.renewalOf) === subscription._id)} onClick={() => restart(subscription)}>
+                  Reactivar renovación
+                </button>
+              )}
+              <button className="text-link muted-link" disabled={busy} onClick={() => removeSpace(workspace)}>
+                <Trash2 size={15} /> Eliminar espacio
+              </button>
             </article>
           );
         })}
       </div>
+      {pendingPurchases.length > 0 && (
+        <section aria-labelledby="pending-purchases-title">
+          <h2 id="pending-purchases-title">Compras pendientes</h2>
+          <p className="saas-muted">Estos intentos todavía no habilitan un espacio. Puedes consultar el pago, continuarlo o descartar la compra.</p>
+          <div className="owned-spaces">
+            {pendingPurchases.map(purchase => (
+              <article className="owned-space-card" key={purchase._id}>
+                <h3>{purchase.workspaceName || purchase.workspace?.name}</h3>
+                <p>{purchase.removalPending ? "Cancelación en proceso de confirmación" : purchase.creationErrorCode ? "La compra necesita revisión" : subscriptionLabels[purchase.status]}</p>
+                {purchase.renewalOf && <p className="saas-muted">Reactivación de un espacio existente.</p>}
+                {purchase.removalPending ? <p>Seguimos comprobando que Mercado Pago haya detenido los cobros.</p> : (
+                  <div className="space-actions">
+                    <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => perform(() => billingService.review(purchase._id))}>Consultar estado</button>
+                    {purchase.status !== "cancelled" && <button className="btn btn-primary btn-sm" disabled={busy || purchase.status === "review"} onClick={() => perform(() => billingService.retry(purchase._id))}>{purchase.checkoutUrl ? "Continuar pago" : "Reintentar pago"}</button>}
+                    <button className="text-link muted-link" disabled={busy} onClick={() => {
+                      if (window.confirm(`¿Descartar la compra de “${purchase.workspaceName}”? Se cancelará cualquier suscripción asociada a este intento.`)) perform(() => billingService.discard(purchase._id));
+                    }}>Descartar compra</button>
+                  </div>
+                )}
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
       {!managed.length && (
         <div className="saas-empty">
           <Layers size={40} />

@@ -126,7 +126,7 @@ export const AcquirePage = () => {
       window.location.assign(paymentUrl(result.checkoutUrl));
     } catch (err) {
       setError(err.message);
-      setConfirming(err.data?.code === "CHECKOUT_CONFIRMING");
+      setConfirming(["CHECKOUT_CONFIRMING", "PROVIDER_TIMEOUT", "PROVIDER_NETWORK", "PROVIDER_RESPONSE"].includes(err.data?.code));
       setBusy(false);
     }
   };
@@ -496,7 +496,7 @@ export const AcquirePage = () => {
             )}
             {confirming && (
               <Link to="/espacios" className="btn btn-secondary">
-                Revisar el pago en Mis espacios
+                Revisar compra pendiente
               </Link>
             )}
           </>
