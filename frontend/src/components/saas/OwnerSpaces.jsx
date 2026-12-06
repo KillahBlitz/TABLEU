@@ -122,7 +122,17 @@ export const OwnerSpaces = () => {
     try { restartKeys.current[key] ||= sessionStorage.getItem(key); } catch {}
     restartKeys.current[key] ||= crypto.randomUUID();
     try { sessionStorage.setItem(key, restartKeys.current[key]); } catch {}
-    return perform(() => billingService.restart(subscription._id, restartKeys.current[key]));
+    return perform(async () => {
+      try {
+        return await billingService.restart(subscription._id, restartKeys.current[key]);
+      } catch (err) {
+        if (err.data?.code === "CHECKOUT_CANCELLED") {
+          delete restartKeys.current[key];
+          try { sessionStorage.removeItem(key); } catch {}
+        }
+        throw err;
+      }
+    });
   };
   const pendingPurchases = subscriptions.filter(item => item.purchasePending || item.removalPending);
   const managed = workspaces.filter(
@@ -247,8 +257,7 @@ export const OwnerSpaces = () => {
               {subscription?.status === "cancelled" && (
                 <p className="space-access-note">
                   No habrá nuevas renovaciones. Conservas el periodo ya pagado.
-                  Al reactivar el plan mensual, los cobros comienzan de nuevo en
-                  $150, $130, $110 y después $100 MXN.
+                  {subscription.plan === "annual" ? " Al reactivar, el plan anual cuesta $1,200 MXN por año." : " Al reactivar, los cobros comienzan de nuevo en $150, $130, $110 y después $100 MXN."}
                 </p>
               )}
               {subscription?.cancellationPending && (

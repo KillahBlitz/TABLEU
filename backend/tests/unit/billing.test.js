@@ -64,3 +64,19 @@ test('Mercado Pago client uses the fixed API origin, private auth and an idempot
   assert.equal(calls[0][1].headers['X-Idempotency-Key'], 'unique-id');
   assert.equal(calls[0][1].redirect, 'error');
 });
+test('provider errors distinguish definitive rejection from ambiguous network failures without leaking response data', async () => {
+  const config = { available: true, token: 'private-test-token' };
+  for (const status of [400, 401, 403, 422, 429, 500, 504]) {
+    const client = createMercadoPagoClient({ config, fetchImpl: async () => new Response('sensitive-provider-payload', { status }) });
+    await assert.rejects(client.create({}, 'id'), error => {
+      assert.equal(error.code, `PROVIDER_${status}`);
+      assert.equal(error.creationRejected, [400, 401, 403, 422].includes(status));
+      assert.ok(!error.message.includes('sensitive-provider-payload'));
+      return true;
+    });
+  }
+  for (const name of ['TypeError', 'TimeoutError']) {
+    const client = createMercadoPagoClient({ config, fetchImpl: async () => { throw Object.assign(new Error('network detail'), { name }); } });
+    await assert.rejects(client.create({}, 'id'), error => error.code === (name === 'TimeoutError' ? 'PROVIDER_TIMEOUT' : 'PROVIDER_NETWORK') && !error.creationRejected);
+  }
+});

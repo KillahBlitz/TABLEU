@@ -231,7 +231,8 @@ export function createBillingService({ client = createMercadoPagoClient(), now =
         if (!subscription && renewal) throw new BillingError('Ya hay una reactivación pendiente para este espacio. Revísala en Compras pendientes.', 409, 'RENEWAL_PENDING');
       }
     }
-    if (!subscription || subscription.plan !== body.plan || subscription.workspaceName !== name || (subscription.coupon?.code || '') !== code) {
+    if (!subscription || subscription.plan !== body.plan || subscription.workspaceName !== name || (subscription.coupon?.code || '') !== code ||
+        (renewal && String(subscription.renewalOf) !== String(renewal.previous._id))) {
       throw new BillingError('Este identificador ya pertenece a otra compra.', 409, 'IDEMPOTENCY_CONFLICT');
     }
     if (subscription.status === 'cancelled' || subscription.removalRequestedAt) throw new BillingError('La compra ya fue cancelada. Inicia una nueva.', 409, 'CHECKOUT_CANCELLED');
@@ -268,6 +269,7 @@ export function createBillingService({ client = createMercadoPagoClient(), now =
     if (!remote) {
       subscription.status = 'cancelled';
       subscription.desiredStatus = 'canceled';
+      subscription.renewalKey = undefined;
       await releaseCoupon(subscription);
       subscription.nextReconcileAt = new Date(now().getTime() + 24 * 3600000);
       await persistSubscription(subscription);

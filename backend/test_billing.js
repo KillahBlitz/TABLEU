@@ -6,8 +6,11 @@ import User from './src/models/User.js';
 import Coupon from './src/models/Coupon.js';
 import Subscription from './src/models/Subscription.js';
 import BillingWebhook from './src/models/BillingWebhook.js';
-import { createBillingService, processBillingWebhook } from './src/services/billingService.js';
-import { manageWorkspace } from './src/controllers/platformController.js';
+import { createBillingService, processBillingWebhook, ensureBillingIndexes, serializeSubscription } from './src/services/billingService.js';
+import { manageWorkspace, listPlatformWorkspaces } from './src/controllers/platformController.js';
+import { getWorkspaces, deleteWorkspace } from './src/controllers/workspaceController.js';
+import { deletePurchase, restartSubscription } from './src/controllers/billingController.js';
+import { BillingError } from './src/services/billingPricing.js';
 
 const uri = process.env.TEST_MONGO_URI;
 assert.match(uri || '', /^mongodb:\/\/(127\.0\.0\.1|localhost):\d+\/?$/, 'Usa un MongoDB temporal local sin nombre de base.');
@@ -61,6 +64,9 @@ async function addPayment(subscription, { amount, date, status = 'approved', liv
 try {
   await mongoose.connect(uri, { dbName: database });
   await Promise.all([Workspace.init(), User.init(), Coupon.init(), Subscription.init(), BillingWebhook.init()]);
+  await Subscription.collection.createIndex({ workspaceId: 1 }, { name: 'workspaceId_1', unique: true });
+  await ensureBillingIndexes();
+  assert.ok(!(await Subscription.collection.indexes()).some(index => index.name === 'workspaceId_1'), 'Legacy unique workspace index migrates without removing subscriptions');
   const owner = await User.create({ name: 'Owner A', email: 'owner-a@example.test', password: randomBytes(24).toString('hex'), role: 'owner' });
   const other = await User.create({ name: 'Owner B', email: 'owner-b@example.test', password: randomBytes(24).toString('hex'), role: 'owner' });
   const member = { _id: new mongoose.Types.ObjectId(), role: 'member' };
@@ -75,13 +81,13 @@ try {
   let purchase = await billing.checkout(winner, input);
   let subscription = await Subscription.findById(purchase.subscription._id);
   assert.equal(createCount, 1, 'Retry reuses one provider subscription');
-  assert.equal(await Workspace.countDocuments({ _id: subscription.workspaceId }), 1);
-  assert.equal((await Workspace.findById(subscription.workspaceId)).status, 'pending');
+  assert.equal(await Workspace.countDocuments({ _id: subscription.workspaceId }), 0, 'Checkout does not provision a workspace');
+  assert.equal(await Workspace.findById(subscription.workspaceId), null);
   assert.equal((await Coupon.findOne({ code: 'ONLY10' })).usedBy.length, 0, 'Starting checkout is not a completed use');
   await assert.rejects(billing.checkout(winner, { ...input, name: 'Changed' }), error => error.code === 'IDEMPOTENCY_CONFLICT');
   remotes.get(subscription.providerId).status = 'authorized';
   await billing.reconcile(subscription._id);
-  assert.equal((await Workspace.findById(subscription.workspaceId)).status, 'pending', 'Authorization alone never grants paid access');
+  assert.equal(await Workspace.findById(subscription.workspaceId), null, 'Authorization alone never provisions a workspace');
   const p1 = await addPayment(subscription, { amount: 135, date: instant });
   await billing.reconcile(subscription._id);
   subscription = await Subscription.findById(subscription._id);
@@ -153,7 +159,7 @@ try {
   remotes.get(wrong.providerId).status = 'authorized';
   await addPayment(wrong, { amount: 1, date: instant });
   await assert.rejects(billing.reconcile(wrong._id), error => error.code === 'PAYMENT_AMOUNT_MISMATCH');
-  assert.equal((await Workspace.findById(wrong.workspaceId)).status, 'pending');
+  assert.equal(await Workspace.findById(wrong.workspaceId), null);
   assert.equal((await Subscription.findById(wrong._id)).status, 'review');
   assert.equal(remotes.get(wrong.providerId).status, 'paused');
 
@@ -186,7 +192,7 @@ try {
   remotes.get(wrongEnvironment.providerId).status = 'authorized';
   await addPayment(wrongEnvironment, { amount: 150, date: instant, liveMode: true });
   await assert.rejects(billing.reconcile(wrongEnvironment._id), error => error.code === 'PAYMENT_MISMATCH');
-  assert.equal((await Workspace.findById(wrongEnvironment.workspaceId)).status, 'pending', 'Production payments never activate sandbox subscriptions');
+  assert.equal(await Workspace.findById(wrongEnvironment.workspaceId), null, 'Production payments never provision sandbox workspaces');
 
   const latePurchase = await billing.checkout(owner, { name: 'Delayed notification', plan: 'monthly', requestId: randomUUID() });
   const late = await Subscription.findById(latePurchase.subscription._id);
@@ -194,7 +200,7 @@ try {
   await addPayment(late, { amount: 150, date: '2027-01-10T12:00:00Z' });
   await billing.reconcile(late._id);
   assert.equal((await Subscription.findById(late._id)).paidUntil.toISOString(), '2027-02-10T12:00:00.000Z');
-  assert.equal((await Workspace.findById(late.workspaceId)).status, 'pending', 'An old payment notification cannot grant a new month today');
+  assert.equal(await Workspace.findById(late.workspaceId), null, 'An old payment notification cannot grant a new month today');
 
   const invoiceForFourth = invoices.get(subscription.providerId).find(invoice => invoice.payment.id === p4.id);
   const replacementId = 'replaced-payment';
@@ -233,6 +239,7 @@ try {
 
   const outagePurchase = await billing.checkout(other, { name: 'Administrative block', plan: 'monthly', requestId: randomUUID() });
   const outageSubscription = await Subscription.findById(outagePurchase.subscription._id);
+  await Workspace.create({ _id: outageSubscription.workspaceId, name: 'Legacy pending', ownerId: other._id, members: [other._id], status: 'pending', accessType: 'subscription', billingSubscriptionId: outageSubscription._id });
   const originalEnabled = process.env.MP_ENABLED;
   process.env.MP_ENABLED = 'false';
   let blockedResponse;
@@ -242,6 +249,100 @@ try {
   assert.equal((await Workspace.findById(outageSubscription.workspaceId)).status, 'suspended', 'Provider outage cannot prevent administrative access removal');
   assert.equal(blockedResponse.billingPending, true);
   assert.equal((await Subscription.findById(outageSubscription._id)).desiredStatus, 'canceled', 'Billing intent survives provider outage and is retried later');
+
+  // Rejected requests can be corrected and retried; ambiguous requests must not duplicate charges.
+  const originalCreate = client.create;
+  const rejectedInput = { name: 'Rejected checkout', plan: 'monthly', requestId: randomUUID() };
+  client.create = async () => { const error = new BillingError('Rejected', 502, 'PROVIDER_401'); error.creationRejected = true; throw error; };
+  await assert.rejects(billing.checkout(other, rejectedInput), error => error.code === 'PROVIDER_401');
+  const rejected = await Subscription.findOne({ requestId: rejectedInput.requestId });
+  assert.equal(rejected.creationAttemptedAt, undefined);
+  assert.equal(rejected.creationErrorCode, 'PROVIDER_401');
+  assert.equal(await Workspace.findById(rejected.workspaceId), null);
+  client.create = async () => { throw new Error('A worker must not retry rejected purchases'); };
+  await billing.reconcile(rejected._id);
+  client.create = originalCreate;
+  await billing.checkout(other, rejectedInput);
+  assert.ok((await Subscription.findById(rejected._id)).providerId);
+  await billing.remove(rejected._id);
+
+  const uncertainInput = { name: 'Uncertain checkout', plan: 'monthly', requestId: randomUUID() };
+  let unknownCreates = 0;
+  client.create = async () => { unknownCreates++; throw new BillingError('Timeout', 502, 'PROVIDER_TIMEOUT'); };
+  await assert.rejects(billing.checkout(other, uncertainInput), error => error.code === 'PROVIDER_TIMEOUT');
+  const uncertain = await Subscription.findOne({ requestId: uncertainInput.requestId });
+  await assert.rejects(billing.checkout(other, uncertainInput), error => error.code === 'CHECKOUT_CONFIRMING');
+  assert.equal(unknownCreates, 1);
+  await billing.remove(uncertain._id);
+  assert.equal((await Subscription.findById(uncertain._id)).removedAt, undefined, 'Unknown acceptance is not reported as a confirmed cancellation');
+  const recoveredRemote = await originalCreate({ external_reference: String(uncertain._id), payer_email: other.email, status: 'pending',
+    auto_recurring: { frequency: 1, frequency_type: 'months', currency_id: 'MXN', transaction_amount: 150 } });
+  client.create = originalCreate;
+  await billing.reconcile(uncertain._id);
+  assert.ok((await Subscription.findById(uncertain._id)).removedAt);
+  assert.equal(remotes.get(recoveredRemote.id).status, 'canceled', 'Late discovery cancels the original mandate without another POST');
+
+  // Restarting after cancellation uses a new mandate and preserves the old ledger and paid time.
+  const restartInput = { requestId: randomUUID() };
+  const restartBase = await billing.checkout(other, { name: 'Restartable', plan: 'monthly', requestId: randomUUID() });
+  let previous = await Subscription.findById(restartBase.subscription._id);
+  remotes.get(previous.providerId).status = 'authorized';
+  await addPayment(previous, { amount: 150, date: instant });
+  await billing.reconcile(previous._id);
+  await billing.setStatus(previous._id, 'canceled');
+  previous = await Subscription.findById(previous._id);
+  const previousUntil = previous.paidUntil;
+  const restarted = await billing.restart(other, previous, restartInput);
+  const retryRestart = await billing.restart(other, previous, restartInput);
+  assert.equal(String(restarted.subscription._id), String(retryRestart.subscription._id));
+  await assert.rejects(billing.restart(other, previous, { requestId: randomUUID() }), error => error.code === 'RENEWAL_PENDING');
+  let replacement = await Subscription.findById(restarted.subscription._id);
+  assert.notEqual(replacement.providerId, previous.providerId);
+  assert.equal(replacement.paidCycles, 0);
+  assert.equal(replacement.nextAmountCents, 15000);
+  assert.equal((await Workspace.findById(previous.workspaceId)).paidUntil.toISOString(), previousUntil.toISOString());
+  remotes.get(replacement.providerId).status = 'authorized';
+  await billing.reconcile(replacement._id);
+  assert.equal(String((await Workspace.findById(previous.workspaceId)).billingSubscriptionId), String(previous._id), 'Unpaid replacement cannot take over a space');
+  await addPayment(replacement, { amount: 150, date: instant });
+  await billing.reconcile(replacement._id);
+  replacement = await Subscription.findById(replacement._id);
+  assert.equal(replacement.nextAmountCents, 13000);
+  assert.equal(replacement.payments[0].periodStart.toISOString(), previousUntil.toISOString(), 'Restart preserves the existing paid period');
+  await billing.reconcile(previous._id);
+  assert.equal((await Workspace.findById(previous.workspaceId)).paidUntil.toISOString(), replacement.paidUntil.toISOString(), 'Old mandate events cannot shorten replacement entitlement');
+  assert.equal(await Subscription.countDocuments({ workspaceId: previous.workspaceId }), 2);
+
+  const responseFor = () => ({ statusCode: 200, status(code) { this.statusCode = code; return this; }, set() { return this; }, json(value) { this.body = value; return this; } });
+  const platformList = responseFor();
+  await listPlatformWorkspaces({}, platformList, error => { throw error; });
+  assert.equal(String(platformList.body.find(space => String(space._id) === String(previous.workspaceId)).billing._id), String(replacement._id), 'Platform administration follows the current mandate');
+  let forbidden = responseFor();
+  await deleteWorkspace({ params: { id: String(previous.workspaceId) }, user: owner }, forbidden, error => { throw error; });
+  assert.equal(forbidden.statusCode, 403, 'Another owner cannot delete a workspace');
+  for (const action of [deletePurchase, restartSubscription]) {
+    forbidden = responseFor();
+    await action({ params: { id: String(replacement._id) }, user: owner, body: restartInput }, forbidden, error => { throw error; });
+    assert.equal(forbidden.statusCode, 404, 'Purchase operations enforce ownership');
+  }
+
+  const legacy = await Workspace.create({ name: 'Legacy unpaid', ownerId: other._id, members: [other._id], accessType: 'subscription', status: 'pending' });
+  const listed = responseFor();
+  await getWorkspaces({ user: other }, listed, error => { throw error; });
+  assert.ok(!listed.body.some(space => String(space._id) === String(legacy._id)), 'Existing unpaid spaces disappear from normal navigation');
+  assert.equal((await serializeSubscription(replacement)).current, true);
+
+  // Paid deletion keeps payment records, handles provider outages and never resurrects via webhooks.
+  failNextUpdate = true;
+  await billing.remove(replacement._id, 'workspace');
+  assert.equal((await Subscription.findById(replacement._id)).removedAt, undefined);
+  assert.equal((await Workspace.findById(replacement.workspaceId)).deleting, true);
+  await billing.reconcile(replacement._id);
+  assert.equal(await Workspace.findById(replacement.workspaceId), null);
+  assert.ok((await Subscription.findById(replacement._id)).removedAt);
+  await billing.reconcile(replacement._id);
+  assert.equal(await Workspace.findById(replacement.workspaceId), null, 'Late payment events cannot recreate a deleted space');
+  assert.equal((await Subscription.findById(replacement._id)).payments.length, 1);
 
   console.log('PASS billing: owner authorization, concurrent coupons, idempotent checkout/webhooks, verified payments, monthly tiers, annual periods, durable retries, refunds, trial pause/resume and cancellation.');
 } finally {

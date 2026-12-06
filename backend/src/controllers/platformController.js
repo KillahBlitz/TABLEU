@@ -59,7 +59,7 @@ export const deleteCoupon = billingHandler(async (req, res) => {
 });
 export const listPlatformWorkspaces = billingHandler(async (_req, res) => {
   const workspaces = await Workspace.find({ deleting: false }).populate('ownerId', 'name email').sort({ createdAt: -1 }).limit(1000).lean();
-  const subscriptions = await Subscription.find({ workspaceId: { $in: workspaces.map(item => item._id) } }).select('workspaceId plan status paidCycles paidUntil nextAmountCents resumeAt lastError').lean();
+  const subscriptions = await Subscription.find({ _id: { $in: workspaces.map(item => item.billingSubscriptionId).filter(Boolean) } }).select('workspaceId plan status paidCycles paidUntil nextAmountCents resumeAt lastError').lean();
   const byWorkspace = new Map(subscriptions.map(item => [String(item.workspaceId), item]));
   res.json(workspaces.map(workspace => ({ ...workspace, billing: byWorkspace.get(String(workspace._id)) || null })));
 });
@@ -84,7 +84,8 @@ export const manageWorkspace = billingHandler(async (req, res) => {
   if (!workspace) throw new BillingError('Espacio no encontrado.', 404);
   const reason = reasonFor(req.body), action = req.body.action;
   if (!['suspend', 'reactivate', 'close', 'grantTrial', 'makeFree'].includes(action)) throw new BillingError('Acción no válida.');
-  const subscription = await Subscription.findOne({ workspaceId: workspace._id });
+  const subscription = workspace.billingSubscriptionId
+    ? await Subscription.findOne({ _id: workspace.billingSubscriptionId, workspaceId: workspace._id }) : null;
   const billing = billingService();
   if (action === 'suspend' || action === 'close') {
     // Administrative access removal must not depend on the payment provider being online.
