@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { addMonths, basePriceCents, normalizeCouponCode, priceCents, quotePlan, validateCouponInput } from '../../src/services/billingPricing.js';
-import { createMercadoPagoClient, paymentConfiguration, validateCheckoutUrl, validateWebhookSignature } from '../../src/services/mercadoPago.js';
+import { checkoutPayerEmail, createMercadoPagoClient, paymentConfiguration, validateCheckoutUrl, validateWebhookSignature } from '../../src/services/mercadoPago.js';
 
 test('monthly loyalty prices and annual recurrence are computed exclusively in cents', () => {
   assert.deepEqual([0, 1, 2, 3, 4, 48].map(cycle => basePriceCents('monthly', cycle)), [15000, 13000, 11000, 10000, 10000, 10000]);
@@ -64,19 +64,59 @@ test('Mercado Pago client uses the fixed API origin, private auth and an idempot
   assert.equal(calls[0][1].headers['X-Idempotency-Key'], 'unique-id');
   assert.equal(calls[0][1].redirect, 'error');
 });
-test('provider errors distinguish definitive rejection from ambiguous network failures without leaking response data', async () => {
+test('test buyer overrides apply only in sandbox and never change the production buyer', () => {
+  const env = { MP_ENVIRONMENT: 'sandbox', MP_TEST_PAYER_EMAIL: ' test-buyer@testuser.com ' };
+  assert.equal(checkoutPayerEmail(paymentConfiguration(env), 'personal@example.test'), 'test-buyer@testuser.com');
+  assert.equal(checkoutPayerEmail(paymentConfiguration({ ...env, MP_ENVIRONMENT: 'production' }), 'personal@example.test'), 'personal@example.test');
+  assert.equal(checkoutPayerEmail({ environment: 'production', testPayerEmail: 'invalid' }, 'personal@example.test'), 'personal@example.test');
+  assert.equal(checkoutPayerEmail(paymentConfiguration({}), 'personal@example.test'), 'personal@example.test');
+  for (const value of ['TESTUSER1234', 'buyer@example.test\nInjected: header', 'buyer@@testuser.com']) {
+    assert.throws(() => checkoutPayerEmail({ environment: 'sandbox', testPayerEmail: value }, 'personal@example.test'), error => error.code === 'INVALID_PAYER_EMAIL');
+  }
+});
+test('provider errors distinguish definitive rejection from ambiguous network failures without leaking response data', async t => {
+  const warnings = t.mock.method(console, 'warn', () => {});
   const config = { available: true, token: 'private-test-token' };
-  for (const status of [400, 401, 403, 422, 429, 500, 504]) {
+  for (const status of [400, 401, 403, 404, 422, 429, 500, 504]) {
     const client = createMercadoPagoClient({ config, fetchImpl: async () => new Response('sensitive-provider-payload', { status }) });
     await assert.rejects(client.create({}, 'id'), error => {
       assert.equal(error.code, `PROVIDER_${status}`);
-      assert.equal(error.creationRejected, [400, 401, 403, 422].includes(status));
+      assert.equal(error.creationRejected, [400, 401, 403, 404, 422].includes(status));
+      assert.equal(error.status, [400, 422].includes(status) ? 422 : [401, 403, 404].includes(status) ? 424 : 502);
       assert.ok(!error.message.includes('sensitive-provider-payload'));
       return true;
     });
   }
+  assert.ok(!JSON.stringify(warnings.mock.calls).includes('sensitive-provider-payload'));
+  assert.ok(!JSON.stringify(warnings.mock.calls).includes(config.token));
   for (const name of ['TypeError', 'TimeoutError']) {
     const client = createMercadoPagoClient({ config, fetchImpl: async () => { throw Object.assign(new Error('network detail'), { name }); } });
     await assert.rejects(client.create({}, 'id'), error => error.code === (name === 'TimeoutError' ? 'PROVIDER_TIMEOUT' : 'PROVIDER_NETWORK') && !error.creationRejected);
   }
+});
+test('provider validation reasons are actionable while raw provider data stays private', async t => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const cases = [
+    ['Both payer and collector must be real or test users', 'TEST_LIVE_MISMATCH'],
+    ['payer and collector cannot be the same user', 'PAYER_EQUALS_COLLECTOR'],
+    ['payer_email is invalid', 'INVALID_PAYER_EMAIL'],
+    ['back_url is required', 'INVALID_BACK_URL'],
+    ['auto_recurring.transaction_amount is invalid', 'INVALID_RECURRENCE'],
+    ['Unrecognized validation', 'REQUEST_REJECTED']
+  ];
+  for (const [message, reason] of cases) {
+    for (const detail of [{ message }, { cause: [{ description: message }] }]) {
+      const client = createMercadoPagoClient({ config: { available: true, token: 'private-test-token' }, fetchImpl: async () =>
+        new Response(JSON.stringify({ ...detail, email: 'private@example.test', access_token: 'private-test-token' }), { status: 400 }) });
+      await assert.rejects(client.create({}, 'id'), error => {
+        assert.equal(error.status, 422);
+        assert.equal(error.code, 'PROVIDER_400');
+        assert.equal(error.providerReason, reason);
+        assert.equal(error.creationRejected, true);
+        assert.ok(!JSON.stringify(error).includes('private'));
+        return true;
+      });
+    }
+  }
+  assert.ok(!JSON.stringify(warnings.mock.calls).includes('private'));
 });

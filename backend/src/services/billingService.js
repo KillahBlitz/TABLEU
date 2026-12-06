@@ -6,7 +6,7 @@ import Workspace from '../models/Workspace.js';
 import BillingWebhook from '../models/BillingWebhook.js';
 import { getIO } from '../socket.js';
 import { addMonths, assertPlan, BillingError, normalizeCouponCode, priceCents, quotePlan } from './billingPricing.js';
-import { assertPaymentsAvailable, createMercadoPagoClient, paymentConfiguration, validateCheckoutUrl } from './mercadoPago.js';
+import { assertPaymentsAvailable, checkoutPayerEmail, createMercadoPagoClient, paymentConfiguration, validateCheckoutUrl } from './mercadoPago.js';
 import { purgeWorkspace, workspaceVisible } from './workspaceLifecycle.js';
 
 const asDate = value => { const date = new Date(value); return Number.isFinite(date.getTime()) ? date : null; };
@@ -221,7 +221,7 @@ export function createBillingService({ client = createMercadoPagoClient(), now =
       const subscriptionId = new mongoose.Types.ObjectId(), workspaceId = renewal?.workspace._id || new mongoose.Types.ObjectId();
       try {
         subscription = await Subscription.create({ _id: subscriptionId, workspaceId, workspaceName: name,
-          ownerId: owner._id, payerEmail: owner.email, requestId: body.requestId, plan: body.plan,
+          ownerId: owner._id, payerEmail: checkoutPayerEmail(client.config, owner.email), requestId: body.requestId, plan: body.plan,
           environment: client.config.environment, coupon, nextAmountCents: priceCents(body.plan, 0, coupon),
           ...(renewal ? { renewalOf: renewal.previous._id, renewalKey: String(renewal.previous._id), previousPaidUntil: renewal.workspace.paidUntil } : {}),
           checkoutExpiresAt: new Date(now().getTime() + 24 * 3600000) });
@@ -242,6 +242,11 @@ export function createBillingService({ client = createMercadoPagoClient(), now =
           locked.desiredStatus = 'canceled';
           await persistSubscription(locked);
           throw new BillingError('El espacio ya no admite esta reactivación.', 409, 'RENEWAL_UNAVAILABLE');
+        }
+        // A corrected test buyer may be used only before creation or after a
+        // definite rejection. Never change the identity of an uncertain charge.
+        if (!locked.providerId && !locked.creationAttemptedAt) {
+          locked.payerEmail = checkoutPayerEmail(client.config, owner.email);
         }
         locked.creationRejectedAt = undefined;
         const remote = await ensureProviderSubscription(locked);

@@ -262,17 +262,30 @@ try {
   client.create = async () => { throw new Error('A worker must not retry rejected purchases'); };
   await billing.reconcile(rejected._id);
   client.create = originalCreate;
+  config.testPayerEmail = 'sandbox-buyer@testuser.com';
   await billing.checkout(other, rejectedInput);
-  assert.ok((await Subscription.findById(rejected._id)).providerId);
+  const corrected = await Subscription.findById(rejected._id);
+  assert.equal(corrected.payerEmail, config.testPayerEmail, 'A definite rejection allows correcting the buyer on the same purchase');
+  assert.equal(remotes.get(corrected.providerId).payer_email, config.testPayerEmail);
+  assert.equal((await User.findById(other._id)).email, other.email, 'Test identity never modifies the TABLEU account');
+  config.testPayerEmail = 'another-buyer@testuser.com';
+  const beforeExistingRetry = createCount;
+  await billing.checkout(other, rejectedInput);
+  assert.equal(createCount, beforeExistingRetry, 'An existing checkout is not recreated when the configured buyer changes');
+  assert.equal((await Subscription.findById(rejected._id)).payerEmail, 'sandbox-buyer@testuser.com');
   await billing.remove(rejected._id);
+  delete config.testPayerEmail;
 
   const uncertainInput = { name: 'Uncertain checkout', plan: 'monthly', requestId: randomUUID() };
   let unknownCreates = 0;
   client.create = async () => { unknownCreates++; throw new BillingError('Timeout', 502, 'PROVIDER_TIMEOUT'); };
   await assert.rejects(billing.checkout(other, uncertainInput), error => error.code === 'PROVIDER_TIMEOUT');
   const uncertain = await Subscription.findOne({ requestId: uncertainInput.requestId });
+  config.testPayerEmail = 'sandbox-buyer@testuser.com';
   await assert.rejects(billing.checkout(other, uncertainInput), error => error.code === 'CHECKOUT_CONFIRMING');
   assert.equal(unknownCreates, 1);
+  assert.equal((await Subscription.findById(uncertain._id)).payerEmail, other.email, 'An ambiguous charge retains the original buyer until reconciliation');
+  delete config.testPayerEmail;
   await billing.remove(uncertain._id);
   assert.equal((await Subscription.findById(uncertain._id)).removedAt, undefined, 'Unknown acceptance is not reported as a confirmed cancellation');
   const recoveredRemote = await originalCreate({ external_reference: String(uncertain._id), payer_email: other.email, status: 'pending',
@@ -281,6 +294,19 @@ try {
   await billing.reconcile(uncertain._id);
   assert.ok((await Subscription.findById(uncertain._id)).removedAt);
   assert.equal(remotes.get(recoveredRemote.id).status, 'canceled', 'Late discovery cancels the original mandate without another POST');
+
+  config.testPayerEmail = 'sandbox-buyer@testuser.com';
+  const testBuyerPurchase = await billing.checkout(other, { name: 'Test buyer', plan: 'monthly', requestId: randomUUID(), payerEmail: 'forged@example.test' });
+  const testBuyerSubscription = await Subscription.findById(testBuyerPurchase.subscription._id);
+  assert.equal(remotes.get(testBuyerSubscription.providerId).payer_email, config.testPayerEmail, 'New sandbox checkouts use the server-configured buyer, never a request-body override');
+  await billing.remove(testBuyerSubscription._id);
+  config.environment = 'production';
+  const realBuyerPurchase = await billing.checkout(other, { name: 'Real buyer', plan: 'monthly', requestId: randomUUID() });
+  const realBuyerSubscription = await Subscription.findById(realBuyerPurchase.subscription._id);
+  assert.equal(remotes.get(realBuyerSubscription.providerId).payer_email, other.email, 'Production ignores a leftover test buyer configuration');
+  await billing.remove(realBuyerSubscription._id);
+  config.environment = 'sandbox';
+  delete config.testPayerEmail;
 
   // Restarting after cancellation uses a new mandate and preserves the old ledger and paid time.
   const restartInput = { requestId: randomUUID() };

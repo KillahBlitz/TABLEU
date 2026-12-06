@@ -7,7 +7,15 @@ export function paymentConfiguration(env = process.env) {
   const origin = env.APP_ORIGIN || '';
   const available = env.MP_ENABLED === 'true' && ['sandbox', 'production'].includes(environment) &&
     Boolean(env.MP_ACCESS_TOKEN && env.MP_WEBHOOK_SECRET && /^https:\/\//.test(origin));
-  return { available, environment, origin: origin.replace(/\/$/, ''), token: env.MP_ACCESS_TOKEN, webhookSecret: env.MP_WEBHOOK_SECRET };
+  return { available, environment, origin: origin.replace(/\/$/, ''), token: env.MP_ACCESS_TOKEN, webhookSecret: env.MP_WEBHOOK_SECRET,
+    testPayerEmail: environment === 'sandbox' ? (env.MP_TEST_PAYER_EMAIL || '').trim() : '' };
+}
+export function checkoutPayerEmail(config, accountEmail) {
+  const email = config.environment === 'sandbox' && config.testPayerEmail ? config.testPayerEmail : accountEmail;
+  if (typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new BillingError('El correo del comprador de Mercado Pago no es válido. Revisa la cuenta usada para el pago.', 422, 'INVALID_PAYER_EMAIL');
+  }
+  return email;
 }
 export function assertPaymentsAvailable(config = paymentConfiguration()) {
   if (!config.available) throw new BillingError('Las suscripciones todavía no están habilitadas. Inténtalo más tarde.', 503, 'PAYMENTS_UNAVAILABLE');
@@ -32,6 +40,32 @@ export function validateWebhookSignature({ signature, requestId, dataId, secret,
   return timingSafeEqual(expected, Buffer.from(fields.v1, 'hex'));
 }
 
+function providerRejection(status, payload) {
+  // Provider messages can contain email addresses or credentials. Classify them,
+  // but expose only our own fixed messages and reason codes.
+  const causes = Array.isArray(payload?.cause) ? payload.cause.slice(0, 10) : [];
+  const details = [payload?.message, payload?.error, ...causes.flatMap(cause => [cause?.code, cause?.description])]
+    .filter(value => typeof value === 'string').map(value => value.slice(0, 1000).toLowerCase()).join(' ');
+  if ([401, 403].includes(status)) return ['INVALID_CREDENTIALS',
+    'Mercado Pago rechazó las credenciales de cobro. La administración de TABLEU debe revisar la configuración de este entorno.'];
+  if ([400, 422].includes(status)) {
+    if (/payer/.test(details) && /collector/.test(details) && /real/.test(details) && /test/.test(details)) {
+      return ['TEST_LIVE_MISMATCH', 'Mercado Pago rechazó la mezcla de cuentas reales y de prueba. Para un pago de prueba, tanto el comprador como el vendedor deben ser cuentas de prueba.'];
+    }
+    if (/payer/.test(details) && /collector/.test(details) && /same|equal/.test(details)) {
+      return ['PAYER_EQUALS_COLLECTOR', 'El comprador y el vendedor de Mercado Pago deben ser cuentas distintas. Usa una cuenta de comprador diferente del vendedor.'];
+    }
+    if (/payer[_. ]?email/.test(details)) return ['INVALID_PAYER_EMAIL',
+      'Mercado Pago rechazó el correo del comprador. Usa el correo exacto de tu cuenta de comprador; si es una prueba, debe corresponder a una cuenta de prueba.'];
+    if (/back_url/.test(details)) return ['INVALID_BACK_URL',
+      'Mercado Pago rechazó la dirección de regreso. La administración de TABLEU debe revisar la dirección configurada.'];
+    if (/auto_recurring|transaction_amount|currency_id|frequency/.test(details)) return ['INVALID_RECURRENCE',
+      'Mercado Pago rechazó el importe o la periodicidad de la suscripción. La administración de TABLEU debe revisar el plan.'];
+    return ['REQUEST_REJECTED', 'Mercado Pago rechazó los datos de la suscripción. Revisa la cuenta de pago y que comprador y vendedor correspondan al mismo entorno de pruebas o producción.'];
+  }
+  return ['PROVIDER_UNAVAILABLE', 'No se pudo confirmar la operación con Mercado Pago. Revisa el estado de esta compra antes de iniciar otra.'];
+}
+
 export function createMercadoPagoClient({ fetchImpl = globalThis.fetch, config = paymentConfiguration() } = {}) {
   async function request(path, { method = 'GET', body, idempotencyKey } = {}) {
     assertPaymentsAvailable(config);
@@ -45,14 +79,17 @@ export function createMercadoPagoClient({ fetchImpl = globalThis.fetch, config =
       throw new BillingError('No recibimos confirmación de Mercado Pago. Revisa esta compra antes de iniciar otra.', 502, timeout ? 'PROVIDER_TIMEOUT' : 'PROVIDER_NETWORK');
     }
     if (!response.ok) {
-      const message = [401, 403].includes(response.status)
-        ? 'Mercado Pago rechazó las credenciales de cobro. La administración de TABLEU debe revisar la configuración de este entorno.'
-        : [400, 422].includes(response.status)
-          ? 'Mercado Pago rechazó los datos de la suscripción. Revisa la cuenta de pago y que comprador y vendedor correspondan al mismo entorno de pruebas o producción.'
-          : 'No se pudo confirmar la operación con Mercado Pago. Revisa el estado de esta compra antes de iniciar otra.';
-      const error = new BillingError(message, 502, `PROVIDER_${response.status}`);
+      let payload;
+      try { payload = await response.json(); } catch { /* Non-JSON errors use a safe fallback. */ }
+      const [reason, message] = providerRejection(response.status, payload);
+      // Definite validation failures must reach the UI as JSON, not as a proxy's 502 page.
+      // A provider 401 must not sign the TABLEU user out.
+      const status = [400, 422].includes(response.status) ? 422 : [401, 403, 404].includes(response.status) ? 424 : 502;
+      const error = new BillingError(message, status, `PROVIDER_${response.status}`);
+      error.providerReason = reason;
       // Only a definite rejection permits another creation with the same request id.
       error.creationRejected = [400, 401, 403, 404, 422].includes(response.status);
+      console.warn('TABLEU Mercado Pago:', error.code, reason);
       throw error;
     }
     try { return await response.json(); } catch { throw new BillingError('Respuesta de Mercado Pago no válida.', 502, 'PROVIDER_RESPONSE'); }

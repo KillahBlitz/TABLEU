@@ -132,12 +132,18 @@ else:
 
 mp_environment = 'sandbox' if environment == 'preproduction' else 'production'
 enable_payments = ask('Habilitar cobros Mercado Pago ahora (si/no)', 'si' if payments_config.get('MP_ENABLED') == 'true' else 'no').lower() in ('si', 'sí')
+test_payer_email = payments_config.get('MP_TEST_PAYER_EMAIL', '') if mp_environment == 'sandbox' else ''
 if enable_payments:
     token = private('Access Token de Mercado Pago de este entorno', payments_auth.get('MP_ACCESS_TOKEN', ''))
     signature = private('Clave secreta de Webhooks Mercado Pago de este entorno', payments_auth.get('MP_WEBHOOK_SECRET', ''))
+    if mp_environment == 'sandbox':
+        test_payer_email = ask('Correo del comprador de prueba Mercado Pago (Enter conserva el actual)' if test_payer_email else 'Correo del comprador de prueba Mercado Pago (opcional; vacío usa el correo TABLEU)', test_payer_email)
+        if test_payer_email and (len(test_payer_email) > 254 or not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', test_payer_email)):
+            raise SystemExit('Correo del comprador de prueba no válido. No se aplicaron cambios.')
     pending.append(document('Secret', 'tableu-payments-auth', {'MP_ACCESS_TOKEN': token, 'MP_WEBHOOK_SECRET': signature}))
 pending.append(document('ConfigMap', 'tableu-payments', {
-    'APP_ORIGIN': origin, 'MP_ENVIRONMENT': mp_environment, 'MP_ENABLED': 'true' if enable_payments else 'false'}))
+    'APP_ORIGIN': origin, 'MP_ENVIRONMENT': mp_environment, 'MP_ENABLED': 'true' if enable_payments else 'false',
+    'MP_TEST_PAYER_EMAIL': test_payer_email}))
 
 configure_mail = ask('Configurar envío de recuperación por SMTP ahora (si/no)', 'si' if mail_config.get('SMTP_HOST') else 'no').lower() in ('si', 'sí')
 if configure_mail:

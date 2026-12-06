@@ -15,18 +15,19 @@ SOURCE = (ROOT / 'scripts/setup-saas-secrets.sh').read_text().split("<<'PY'\n", 
 
 
 class SetupTests(unittest.TestCase):
-    def run_setup(self, environment='preproduction', wrong_cluster=False, mongo_only=False, previous=None, port=''):
+    def run_setup(self, environment='preproduction', wrong_cluster=False, mongo_only=False, previous=None, port='', payments=False, buyer='', existing_buyer=''):
         self.applied = []
         self.calls = []
         output = io.StringIO()
-        # Public prompts: host, port, then payments disabled and mail deferred.
+        # Public prompts: host, port, payments, optional sandbox buyer, mail.
         terminal = unittest.mock.Mock()
-        terminal.readline.side_effect = ['\n', port + '\n', '\n', '\n']
+        terminal.readline.side_effect = ['\n', port + '\n', 'si\n' if payments else '\n'] + ([buyer + '\n'] if payments and environment == 'preproduction' else []) + ['\n']
         existing_runtime = {'JWT_SECRET': 'test-jwt-' + 'x' * 40, 'DEFAULT_ADMIN_PASSWORD': 'test-password-' + 'y' * 20}
         credentials = {'MONGO_USERNAME': 'test-user@example', 'MONGO_PASSWORD': 'p@ss:/?#%'}
         if previous == 'uri':
             existing_runtime['MONGO_URI'] = 'mongodb://test-user%40example:p%40ss%3A%2F%3F%23%25@100.64.0.50:27017/old_db?authSource=admin&directConnection=true'
         existing = {'tableu-runtime': existing_runtime}
+        if existing_buyer: existing['tableu-payments'] = {'MP_TEST_PAYER_EMAIL': existing_buyer}
         if previous == 'fields': existing['tableu-mongodb-auth'] = credentials
 
         def open_terminal(path, mode):
@@ -42,9 +43,10 @@ class SetupTests(unittest.TestCase):
                 server = '192.168.50.123' if environment == 'preproduction' else '192.168.50.128'
                 return subprocess.CompletedProcess(args, 0, 'https://' + ('127.0.0.1' if wrong_cluster else server) + ':6443', '')
             if 'get' in args:
+                kind = args[args.index('get') + 1]
                 name = args[args.index('get') + 2]
                 data = existing.get(name)
-                value = json.dumps({'data': {key: base64.b64encode(value.encode()).decode() for key, value in data.items()}}) if data else ''
+                value = json.dumps({'data': {key: base64.b64encode(value.encode()).decode() if kind == 'secret' else value for key, value in data.items()}}) if data else ''
                 return subprocess.CompletedProcess(args, 0, value, '')
             if 'apply' in args:
                 self.applied.append(json.loads(input))
@@ -58,6 +60,7 @@ class SetupTests(unittest.TestCase):
             wrapper.write_text('mock')
             arguments = ['setup', environment] + (['--mongo-only'] if mongo_only else [])
             values = ['', ''] if previous else list(credentials.values())
+            if payments: values.extend(['test-payment-token', 'test-webhook-secret'])
             with patch.object(Path, 'home', return_value=home), patch.object(sys, 'argv', arguments), \
                  patch('builtins.open', side_effect=open_terminal), patch('getpass.getpass', side_effect=values) as password_prompt, \
                  patch('subprocess.run', side_effect=kubectl), contextlib.redirect_stdout(output):
@@ -111,6 +114,20 @@ class SetupTests(unittest.TestCase):
     def test_wrong_cluster_is_rejected_before_any_mutation(self):
         with self.assertRaisesRegex(SystemExit, 'clúster seleccionado'):
             self.run_setup(wrong_cluster=True)
+        self.assertEqual(self.applied, [])
+
+    def test_sandbox_buyer_is_configured_or_preserved_but_cleared_in_production(self):
+        for environment, buyer in [('preproduction', 'buyer@testuser.com'), ('preproduction', ''), ('production', '')]:
+            with self.subTest(environment=environment, buyer=buyer):
+                self.run_setup(environment, payments=True, buyer=buyer, existing_buyer='previous@testuser.com')
+                config = next(doc for doc in self.applied if doc['metadata']['name'] == 'tableu-payments')['data']
+                self.assertEqual(config['MP_TEST_PAYER_EMAIL'], (buyer or 'previous@testuser.com') if environment == 'preproduction' else '')
+                self.assertEqual(config['MP_ENVIRONMENT'], 'sandbox' if environment == 'preproduction' else 'production')
+                self.assertNotIn('MP_ACCESS_TOKEN', config)
+
+    def test_invalid_test_buyer_is_rejected_before_mutation(self):
+        with self.assertRaisesRegex(SystemExit, 'Correo del comprador'):
+            self.run_setup(payments=True, buyer='TESTUSER1234')
         self.assertEqual(self.applied, [])
 
 
