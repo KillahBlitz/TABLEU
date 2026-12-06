@@ -19,7 +19,14 @@ const couponSnapshot = new mongoose.Schema({
 }, { _id: false });
 const subscriptionSchema = new mongoose.Schema({
   ownerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
-  workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Workspace', required: true, unique: true },
+  workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Workspace', required: true },
+  renewalOf: { type: mongoose.Schema.Types.ObjectId, ref: 'Subscription' },
+  renewalKey: { type: String, unique: true, sparse: true },
+  previousPaidUntil: Date,
+  workspaceActivatedAt: Date,
+  removalKind: { type: String, enum: ['purchase', 'workspace'] },
+  removalRequestedAt: Date,
+  removedAt: Date,
   workspaceName: { type: String, required: true },
   requestId: { type: String, required: true },
   plan: { type: String, enum: ['monthly', 'annual'], required: true },
@@ -32,6 +39,8 @@ const subscriptionSchema = new mongoose.Schema({
   providerStatus: String,
   checkoutUrl: String,
   creationAttemptedAt: Date,
+  creationErrorCode: String,
+  creationRejectedAt: Date,
   payerEmail: { type: String, required: true },
   coupon: couponSnapshot,
   payments: [paymentSchema],
@@ -49,5 +58,6 @@ const subscriptionSchema = new mongoose.Schema({
   checkoutExpiresAt: { type: Date, required: true }
 }, { timestamps: true });
 subscriptionSchema.index({ ownerId: 1, requestId: 1 }, { unique: true });
+subscriptionSchema.index({ workspaceId: 1 }, { name: 'workspace_subscriptions' });
 subscriptionSchema.index({ 'payments.paymentId': 1 }, { unique: true, sparse: true });
 export default mongoose.model('Subscription', subscriptionSchema);

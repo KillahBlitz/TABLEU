@@ -35,12 +35,26 @@ export function validateWebhookSignature({ signature, requestId, dataId, secret,
 export function createMercadoPagoClient({ fetchImpl = globalThis.fetch, config = paymentConfiguration() } = {}) {
   async function request(path, { method = 'GET', body, idempotencyKey } = {}) {
     assertPaymentsAvailable(config);
-    const response = await fetchImpl(API_ORIGIN + path, {
+    let response;
+    try { response = await fetchImpl(API_ORIGIN + path, {
       method, headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json',
         ...(idempotencyKey ? { 'X-Idempotency-Key': idempotencyKey } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(15000), redirect: 'error'
-    });
-    if (!response.ok) throw new BillingError('No se pudo confirmar la operación con Mercado Pago. Puedes intentarlo de nuevo.', 502, `PROVIDER_${response.status}`);
+    }); } catch (cause) {
+      const timeout = ['TimeoutError', 'AbortError'].includes(cause.name);
+      throw new BillingError('No recibimos confirmación de Mercado Pago. Revisa esta compra antes de iniciar otra.', 502, timeout ? 'PROVIDER_TIMEOUT' : 'PROVIDER_NETWORK');
+    }
+    if (!response.ok) {
+      const message = [401, 403].includes(response.status)
+        ? 'Mercado Pago rechazó las credenciales de cobro. La administración de TABLEU debe revisar la configuración de este entorno.'
+        : [400, 422].includes(response.status)
+          ? 'Mercado Pago rechazó los datos de la suscripción. Revisa la cuenta de pago y que comprador y vendedor correspondan al mismo entorno de pruebas o producción.'
+          : 'No se pudo confirmar la operación con Mercado Pago. Revisa el estado de esta compra antes de iniciar otra.';
+      const error = new BillingError(message, 502, `PROVIDER_${response.status}`);
+      // Only a definite rejection permits another creation with the same request id.
+      error.creationRejected = [400, 401, 403, 404, 422].includes(response.status);
+      throw error;
+    }
     try { return await response.json(); } catch { throw new BillingError('Respuesta de Mercado Pago no válida.', 502, 'PROVIDER_RESPONSE'); }
   }
   const id = value => encodeURIComponent(String(value));
