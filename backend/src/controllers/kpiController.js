@@ -1,4 +1,4 @@
-import { workspaceFilter, workspaceUsers } from '../middlewares/workspaceMiddleware.js';
+import { workspaceFilter, workspaceUsers, workspaceUserView, setWorkspaceUserSettings } from '../middlewares/workspaceMiddleware.js';
 import Story from '../models/Story.js';
 import User from '../models/User.js';
 import Epic from '../models/Epic.js';
@@ -60,7 +60,7 @@ export const getKpiSummary = async (req, res) => {
 export const getKpisByUser = async (req, res) => {
   try {
     const { sprintId } = req.query;
-    const users = await User.find(workspaceUsers(req)).select('-password').sort({ name: 1 });
+    const users = (await User.find(workspaceUsers(req)).select('-password').sort({ name: 1 })).map(user => workspaceUserView(req, user));
     const storyFilter = {};
     if (sprintId) storyFilter.sprintId = sprintId;
     const allStories = await Story.find(workspaceFilter(req, storyFilter));
@@ -116,7 +116,7 @@ export const getKpisByUser = async (req, res) => {
         userName: user.name,
         email: user.email,
         avatarColor: user.avatarColor,
-        role: user.role,
+        role: user.effectiveRole || 'member',
         jobRole: user.jobRole || 'devRH',
         totalAssigned,
         completed,

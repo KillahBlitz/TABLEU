@@ -1,0 +1,28 @@
+import React from "react";
+import { Link } from "react-router-dom";
+import { useAuth } from "../../context/AuthContext";
+import { Brand } from "../common/Brand";
+import { ArrowUpRight } from "lucide-react";
+export const PublicHeader = () => {
+  const { user } = useAuth();
+  return (
+    <header className="public-header">
+      <Brand />
+      <nav aria-label="Navegación principal">
+        <Link className="public-login" to={user ? "/kanban" : "/login"}>
+          {user ? "Entrar a TABLEU" : "Iniciar sesión"}
+        </Link>
+        <Link className="btn btn-primary btn-sm" to="/adquirir">
+          Adquirir un espacio <ArrowUpRight size={16} />
+        </Link>
+      </nav>
+    </header>
+  );
+};
+export const PublicFooter = () => (
+  <footer className="public-footer">
+    <Brand compact />
+    <p>El espacio donde las ideas se convierten en trabajo terminado.</p>
+    <span>TABLEU · Kinasis</span>
+  </footer>
+);

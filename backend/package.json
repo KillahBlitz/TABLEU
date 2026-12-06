@@ -8,7 +8,7 @@
     "dev": "node --watch src/server.js",
     "seed": "node src/config/seeder.js",
     "test:unit": "node --test tests/unit/*.test.js",
-    "test:integration": "node test_deployment.js"
+    "test:integration": "node test_deployment.js && node test_billing.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
@@ -18,7 +18,11 @@
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^8.9.5",
     "multer": "^2.2.0",
+    "nodemailer": "^10.6.3",
     "socket.io": "^4.8.3",
     "socket.io-client": "^4.8.3"
+  },
+  "overrides": {
+    "ws": "^8.23.1"
   }
 }

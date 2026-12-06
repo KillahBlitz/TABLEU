@@ -34,6 +34,7 @@ docker run -d --name tableu-backend-smoke --network tableu-smoke --network-alias
   --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
   --mount type=volume,source=tableu-smoke-uploads,target=/app/uploads \
   --env MONGO_URI=mongodb://tableu-mongo-smoke:27017/ \
+  --env APP_ORIGIN=https://tableu-smoke.example --env MP_ENABLED=false \
   --env MONGO_DB=tableu_ci --env JWT_SECRET="$(openssl rand -hex 32)" \
   --env DEFAULT_ADMIN_PASSWORD="$(openssl rand -hex 24)" "$BACKEND_IMAGE" >/dev/null
 docker run -d --name tableu-frontend-smoke --network tableu-smoke \

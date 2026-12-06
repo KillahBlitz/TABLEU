@@ -76,7 +76,7 @@ export const WorkspaceManager = ({ onClose }) => {
         <h2 className="modal-title" id="workspace-dialog-title"><Layers size={20} /> Áreas de trabajo</h2>
         <button className="btn-icon" aria-label="Cerrar" disabled={busy} onClick={onClose}><X size={20} /></button>
       </div>
-      <p className="workspace-help">Cada área tiene su propio tablero, backlog, sprints y mapas. Super Admin tiene acceso a todas; administradores y desarrolladores solo a las que les asignes.</p>
+      <p className="workspace-help">Cada área tiene su propio tablero, backlog, sprints y mapas. Super Admin tiene acceso a todas; administradores y miembros solo a las que les asignes.</p>
       <div className="workspace-manager-grid">
         <aside className="workspace-list" aria-label="Áreas existentes">
           <button className={`workspace-list-item ${!editing ? 'selected' : ''}`} disabled={busy} onClick={() => edit(null)}><Plus size={16} /> Crear área</button>
@@ -92,10 +92,10 @@ export const WorkspaceManager = ({ onClose }) => {
             <legend><Users size={16} /> Usuarios con acceso</legend>
             <p className="workspace-help">Selecciona quién puede ver y trabajar en este tablero.</p>
             <div className="workspace-members">
-              {loading ? <p>Cargando usuarios…</p> : !team.length ? <p>No hay administradores ni desarrolladores registrados todavía.</p> : team.map(user =>
+              {loading ? <p>Cargando usuarios…</p> : !team.length ? <p>No hay administradores ni miembros registrados todavía.</p> : team.map(user =>
                 <label className="workspace-member" key={user._id}>
                   <input type="checkbox" checked={members.includes(user._id)} onChange={event => setMembers(previous => event.target.checked ? [...previous, user._id] : previous.filter(id => id !== user._id))} />
-                  <span><strong>{user.name} <RoleBadge role={user.role} /></strong><small>{user.email}</small></span>
+                  <span><strong>{user.name} <RoleBadge role={user.effectiveRole || user.role} /></strong><small>{user.email}</small></span>
                 </label>)}
             </div>
           </fieldset>

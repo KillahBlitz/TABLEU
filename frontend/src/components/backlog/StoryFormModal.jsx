@@ -173,7 +173,7 @@ export const StoryFormModal = ({ isOpen, epics = [], sprints = [], users = [], d
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
             <div className="form-group">
-              <label className="form-label">Desarrollador Asignado</label>
+              <label className="form-label">Miembro Asignado</label>
               <select
                 className="select-field"
                 value={formData.assignedTo}

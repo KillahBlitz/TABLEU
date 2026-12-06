@@ -25,9 +25,24 @@ if 'config' in args:
     ip = '192.168.50.123' if context == 'kinasis-preproduction' else '192.168.50.128'
     print('https://' + ('127.0.0.1' if os.environ.get('WRONG_CLUSTER') else ip) + ':6443')
 elif 'configmap' in args:
-    fixture = pathlib.Path(os.environ['MOCK_RELEASE'])
-    if not fixture.exists(): sys.exit(1)
-    print(fixture.read_text())
+    name = args[args.index('configmap') + 1]
+    if os.environ.get('MISSING_CONFIG') == name: sys.exit(1)
+    if name == 'tableu-release':
+        fixture = pathlib.Path(os.environ['MOCK_RELEASE'])
+        if not fixture.exists(): sys.exit(1)
+        print(fixture.read_text())
+    elif name == 'tableu-mongodb':
+        print(json.dumps({'data': {'MONGO_HOST': 'mongodb', 'MONGO_PORT': '27017', 'MONGO_AUTH_SOURCE': 'admin'}}))
+    elif name == 'tableu-payments':
+        origin = 'https://tableu-dev.kinasisdev.com' if context == 'kinasis-preproduction' else 'https://tableu.kinasisdev.com'
+        environment = 'sandbox' if context == 'kinasis-preproduction' else 'production'
+        print(json.dumps({'data': {'APP_ORIGIN': origin, 'MP_ENVIRONMENT': environment, 'MP_ENABLED': os.environ.get('PAYMENTS_ENABLED', 'false')}}))
+elif 'secret' in args:
+    name = args[args.index('secret') + 1]
+    if os.environ.get('MISSING_SECRET') == name: sys.exit(0)
+    keys = {'tableu-runtime': ['JWT_SECRET', 'DEFAULT_ADMIN_PASSWORD'], 'tableu-mongodb-auth': ['MONGO_USERNAME', 'MONGO_PASSWORD'], 'tableu-payments-auth': ['MP_ACCESS_TOKEN', 'MP_WEBHOOK_SECRET']}
+    if name == 'tableu-mongodb-auth' and os.environ.get('LEGACY_MONGO_SECRET'): keys[name] = ['MONGO_URI']
+    print('\n'.join(keys.get(name, [])))
 elif 'create' in args:
     print(json.dumps({'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': os.environ['DEPLOY_NAMESPACE']}}))
 elif 'rollout' in args:
@@ -117,7 +132,7 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(release['metadata']['namespace'], PROJECT)
         self.assertEqual(release['data']['environment'], 'prod')
         for key, image in self.images.items(): self.assertEqual(release['data'][key], image)
-        reads = [call for call in self.calls if 'configmap' in call['args']]
+        reads = [call for call in self.calls if 'tableu-release' in call['args']]
         self.assertEqual(len(reads), 1)
         self.assertIn('kinasis-preproduction', reads[0]['args'])
         self.assertIn(PROJECT + '-dev', reads[0]['args'])
@@ -151,6 +166,37 @@ class DeployTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.published(), [])
                 self.assertTrue(any('events' in call['args'] for call in self.calls))
+
+    def test_cluster_secrets_are_not_created_or_overwritten(self):
+        result = self.deploy(MONGO_URI='', JWT_SECRET='', DEFAULT_ADMIN_PASSWORD='')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for call in self.calls:
+            if 'apply' in call['args']:
+                self.assertNotIn('"kind": "Secret"', call.get('content', ''))
+            if 'secret' in call['args'] and '-o' in call['args']:
+                output_format = call['args'][call['args'].index('-o') + 1]
+                self.assertTrue(output_format == 'name' or output_format.startswith('go-template='))
+
+    def test_missing_database_credentials_fail_before_mutation(self):
+        result = self.deploy(MISSING_SECRET='tableu-mongodb-auth')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('MONGO_USERNAME', result.stderr)
+        self.assertIn('MONGO_PASSWORD', result.stderr)
+        self.assert_no_mutation()
+
+    def test_legacy_uri_alone_does_not_satisfy_database_credentials(self):
+        result = self.deploy(LEGACY_MONGO_SECRET='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('MONGO_USERNAME', result.stderr)
+        self.assert_no_mutation()
+
+    def test_payment_credentials_are_required_only_when_billing_is_enabled(self):
+        result = self.deploy(MISSING_SECRET='tableu-payments-auth')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result = self.deploy(MISSING_SECRET='tableu-payments-auth', PAYMENTS_ENABLED='true')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('MP_ACCESS_TOKEN', result.stderr)
+        self.assert_no_mutation()
 
     def test_wrong_cluster_fails_before_mutation(self):
         result = self.deploy(WRONG_CLUSTER='1')

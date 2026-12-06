@@ -15,8 +15,7 @@ metadata:
 data:
   NODE_ENV: production
   PORT: '5001'
-  MONGO_DB: tableu_db
-  JWT_EXPIRES_IN: 7d
+  TRUST_CLOUDFLARE: 'true'
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -105,8 +104,42 @@ spec:
         envFrom:
         - configMapRef:
             name: tableu-config
+        - configMapRef:
+            name: tableu-mongodb
+        - configMapRef:
+            name: tableu-payments
         - secretRef:
-            name: tableu-runtime
+            name: tableu-payments-auth
+            optional: true
+        - configMapRef:
+            name: tableu-mail
+            optional: true
+        - secretRef:
+            name: tableu-mail-auth
+            optional: true
+        env:
+        - name: MONGO_DB
+          value: tableu_db
+        - name: MONGO_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: tableu-mongodb-auth
+              key: MONGO_USERNAME
+        - name: MONGO_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: tableu-mongodb-auth
+              key: MONGO_PASSWORD
+        - name: JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: tableu-runtime
+              key: JWT_SECRET
+        - name: DEFAULT_ADMIN_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: tableu-runtime
+              key: DEFAULT_ADMIN_PASSWORD
       volumes:
       - name: temporary
         emptyDir:

@@ -2,10 +2,10 @@ import mongoose from 'mongoose';
 
 const roleSchema = new mongoose.Schema(
   {
+    workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Workspace', default: null },
     name: {
       type: String,
       required: true,
-      unique: true,
       trim: true
     },
     label: {
@@ -27,6 +27,8 @@ const roleSchema = new mongoose.Schema(
     timestamps: true
   }
 );
+
+roleSchema.index({ workspaceId: 1, name: 1 }, { unique: true });
 
 const Role = mongoose.model('Role', roleSchema);
 

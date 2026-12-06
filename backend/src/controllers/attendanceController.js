@@ -1,4 +1,4 @@
-import { workspaceFilter, workspaceUsers } from '../middlewares/workspaceMiddleware.js';
+import { workspaceFilter, workspaceUsers, workspaceUserView, setWorkspaceUserSettings } from '../middlewares/workspaceMiddleware.js';
 import Attendance from '../models/Attendance.js';
 import User from '../models/User.js';
 import Story from '../models/Story.js';
@@ -11,7 +11,7 @@ const normalizeDate = (dateStr) => {
 export const getAttendance = async (req, res) => {
   try {
     const { date, startDate, endDate } = req.query;
-    const users = await User.find(workspaceUsers(req)).select('-password').sort({ name: 1 });
+    const users = (await User.find(workspaceUsers(req)).select('-password').sort({ name: 1 })).map(user => workspaceUserView(req, user));
 
     let filter = {};
 
@@ -48,7 +48,7 @@ export const getAttendance = async (req, res) => {
         userId: user._id,
         userName: user.name,
         email: user.email,
-        role: user.role,
+        role: user.effectiveRole || 'member',
         jobRole: user.jobRole || 'devRH',
         avatarColor: user.avatarColor,
         requiredHours: user.requiredHours !== undefined && user.requiredHours !== null ? user.requiredHours : 40,
@@ -143,7 +143,7 @@ export const getAttendanceSummary = async (req, res) => {
     const start = normalizeDate(startDate);
     const end = normalizeDate(endDate);
 
-    const users = await User.find(workspaceUsers(req)).select('-password').sort({ name: 1 });
+    const users = (await User.find(workspaceUsers(req)).select('-password').sort({ name: 1 })).map(user => workspaceUserView(req, user));
     const records = await Attendance.find({ ...workspaceFilter(req),
       date: { $gte: start, $lte: end }
     });
@@ -163,7 +163,7 @@ export const getAttendanceSummary = async (req, res) => {
         userId: user._id,
         userName: user.name,
         email: user.email,
-        role: user.role,
+        role: user.effectiveRole || 'member',
         jobRole: user.jobRole || 'devRH',
         avatarColor: user.avatarColor,
         totalDays,
@@ -185,7 +185,7 @@ export const getAttendanceSummary = async (req, res) => {
 export const getCoveredHours = async (req, res) => {
   try {
     const { sprintId } = req.query;
-    const users = await User.find(workspaceUsers(req)).select('-password').sort({ name: 1 });
+    const users = (await User.find(workspaceUsers(req)).select('-password').sort({ name: 1 })).map(user => workspaceUserView(req, user));
 
     const storyFilter = {};
     if (sprintId) storyFilter.sprintId = sprintId;
@@ -213,7 +213,7 @@ export const getCoveredHours = async (req, res) => {
         userId: user._id,
         userName: user.name,
         email: user.email,
-        role: user.role,
+        role: user.effectiveRole || 'member',
         jobRole: user.jobRole || 'devRH',
         avatarColor: user.avatarColor,
         requiredHours,
@@ -263,8 +263,9 @@ export const updateRequiredHours = async (req, res) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    user.requiredHours = Math.max(0, Number(requiredHours) || 0);
-    await user.save();
+    if (typeof requiredHours !== 'number' || !Number.isFinite(requiredHours) || requiredHours < 0 || requiredHours > 168) return res.status(400).json({ message: 'Las horas deben estar entre 0 y 168.' });
+    await setWorkspaceUserSettings(req, user._id, { requiredHours });
+    user.requiredHours = requiredHours;
 
     return res.json({
       userId: user._id,

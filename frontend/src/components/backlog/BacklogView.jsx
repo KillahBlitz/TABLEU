@@ -1,5 +1,5 @@
+import { useWorkspace } from '../../context/WorkspaceContext';
 import React, { useState, useEffect } from 'react';
-import { useAuth } from '../../context/AuthContext';
 import { boardService } from '../../services/boardService';
 import { epicService } from '../../services/epicService';
 import { sprintService } from '../../services/sprintService';
@@ -12,7 +12,7 @@ import { CategoryBadge, CATEGORY_OPTIONS } from '../common/CategoryConfig';
 import { Plus, ListTodo, Layers, Calendar, Clock, Flame, AlertOctagon, Paperclip } from 'lucide-react';
 
 export const BacklogView = () => {
-  const { isAdmin } = useAuth();
+  const { isWorkspaceAdmin: isAdmin } = useWorkspace();
 
   const [stories, setStories] = useState([]);
   const [epics, setEpics] = useState([]);

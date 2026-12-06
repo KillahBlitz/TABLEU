@@ -1,3 +1,7 @@
+import { randomBytes } from 'node:crypto';
+import Invitation from '../models/Invitation.js';
+import { hashToken } from '../services/authSession.js';
+import { effectiveWorkspaceRole, workspaceAvailable, canAccessWorkspace, workspaceUsers, workspaceUserView } from '../middlewares/workspaceMiddleware.js';
 import path from 'node:path';
 import { uploadDir } from '../config/storage.js';
 import mongoose from 'mongoose';
@@ -23,46 +27,67 @@ export const disconnectWorkspace = id => {
 const validateInput = async body => {
   const name = typeof body.name === 'string' ? body.name.trim() : '';
   if (!name || name.length > 80) throw new Error('El nombre debe tener entre 1 y 80 caracteres.');
-  if (!Array.isArray(body.members) || body.members.some(id => !mongoose.isObjectIdOrHexString(id))) {
-    throw new Error('Selecciona usuarios válidos.');
-  }
-  const members = [...new Set(body.members)];
-  if (await User.countDocuments({ _id: { $in: members }, role: { $in: ['admin', 'developer'] } }) !== members.length) {
-    throw new Error('Alguno de los usuarios ya no existe o cambió de rol.');
-  }
+  const ids = body.members ?? [];
+  if (!Array.isArray(ids) || ids.length > 1000 || ids.some(id => !mongoose.isObjectIdOrHexString(id))) throw new Error('Selecciona usuarios válidos.');
+  const members = [...new Set(ids)];
+  if (await User.countDocuments({ _id: { $in: members } }) !== members.length) throw new Error('Alguno de los usuarios ya no existe.');
   return { name, members };
 };
-
+const summary = (user, workspace) => {
+  const role = effectiveWorkspaceRole(user, workspace);
+  const result = { _id: workspace._id, name: workspace.name, ownerId: workspace.ownerId, createdBy: workspace.createdBy,
+    status: workspace.status, accessType: workspace.accessType, trialUntil: workspace.trialUntil, paidUntil: workspace.paidUntil,
+    createdAt: workspace.createdAt, updatedAt: workspace.updatedAt, effectiveRole: role,
+    available: canAccessWorkspace(user, workspace), accessReason: workspace.status !== 'active' ? workspace.status : 'subscription' };
+  if (['superAdmin', 'owner'].includes(role)) Object.assign(result, { members: workspace.members, admins: workspace.admins });
+  return result;
+};
 export const getWorkspaces = async (req, res, next) => {
   try {
-    const filter = req.user.role === 'superAdmin' ? {} : { members: req.user._id, deleting: false };
-    res.set('Cache-Control', 'no-store').json(await Workspace.find(filter).sort({ createdAt: 1, _id: 1 }));
+    const filter = req.user.role === 'superAdmin' ? {} : { $or: [{ members: req.user._id }, { ownerId: req.user._id }], deleting: false };
+    const spaces = await Workspace.find(filter).sort({ createdAt: 1, _id: 1 });
+    res.set('Cache-Control', 'no-store').json(spaces.map(space => summary(req.user, space)));
   } catch (error) { next(error); }
 };
-
 export const createWorkspace = async (req, res, next) => {
   let data;
   try { data = await validateInput(req.body); }
   catch (error) { return res.status(400).json({ message: error.message }); }
   try {
-    res.status(201).json(await Workspace.create({ ...data, createdBy: req.user._id }));
+    const workspace = await Workspace.create({ ...data, createdBy: req.user._id, accessType: 'free', status: 'active' });
+    res.status(201).json(summary(req.user, workspace));
   } catch (error) { next(error); }
 };
-
-export const updateWorkspace = async (req, res, next) => {
-  let data;
-  try { data = await validateInput(req.body); }
-  catch (error) { return res.status(400).json({ message: error.message }); }
+export const requireWorkspaceManager = async (req, res, next) => {
   try {
-    const workspace = await Workspace.findOneAndUpdate({ _id: req.params.id, deleting: false }, data, { new: true, runValidators: true });
-    if (!workspace) return res.status(404).json({ message: 'Área de trabajo no encontrada.' });
-    disconnectWorkspace(workspace._id);
-    res.json(workspace);
+    const workspace = await Workspace.findOne({ _id: req.params.id, deleting: false });
+    const role = effectiveWorkspaceRole(req.user, workspace);
+    if (!workspace || !['owner', 'superAdmin'].includes(role)) return res.status(403).json({ message: 'Solo el Owner de este espacio o superAdmin puede administrarlo.' });
+    req.managedWorkspace = workspace;
+    next();
   } catch (error) { next(error); }
+};
+export const updateWorkspace = async (req, res, next) => {
+  try {
+    const workspace = req.managedWorkspace;
+    const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+    if (!name || name.length > 80) return res.status(400).json({ message: 'El nombre debe tener entre 1 y 80 caracteres.' });
+    const patch = { name };
+    if (req.body.members !== undefined) {
+      if (req.user.role !== 'superAdmin') return res.status(403).json({ message: 'Invita a los miembros mediante un código.' });
+      patch.members = (await validateInput(req.body)).members;
+      patch.admins = workspace.admins.filter(id => patch.members.includes(String(id)));
+    }
+    const updated = await Workspace.findByIdAndUpdate(workspace._id, { $set: patch }, { new: true, runValidators: true });
+    disconnectWorkspace(workspace._id);
+    res.json(summary(req.user, updated));
+  } catch (error) { if (error.name === 'Error') return res.status(400).json({ message: error.message }); next(error); }
 };
 
 export const deleteWorkspace = async (req, res, next) => {
   try {
+    const existing = await Workspace.findById(req.params.id);
+    if (existing?.billingSubscriptionId) return res.status(409).json({ message: 'Da de baja el espacio desde Plataforma para cancelar sus cobros y conservar el historial.' });
     // A failed cleanup can be retried; a deleting area immediately stops admitting requests.
     const workspace = await Workspace.findByIdAndUpdate(req.params.id, { deleting: true }, { new: true });
     if (!workspace) return res.status(404).json({ message: 'Área de trabajo no encontrada.' });
@@ -75,7 +100,81 @@ export const deleteWorkspace = async (req, res, next) => {
       });
     }
     for (const Model of [Story, Epic, Sprint, Sitemap, Attendance, Upload]) await Model.deleteMany(filter);
+    await Invitation.deleteMany({ workspaceId: workspace._id });
     await Workspace.deleteOne({ _id: workspace._id });
     res.json({ message: 'Área de trabajo eliminada.' });
   } catch (error) { next(error); }
+};
+
+export const listMembers = async (req, res, next) => {
+  try {
+    req.workspace = req.managedWorkspace;
+    const users = await User.find(workspaceUsers(req)).select('-password');
+    res.json({ users: users.map(user => workspaceUserView(req, user)) });
+  } catch (error) { next(error); }
+};
+export const changeMember = async (req, res, next) => {
+  try {
+    const workspace = req.managedWorkspace;
+    const userId = req.params.userId;
+    if (!mongoose.isObjectIdOrHexString(userId) || !workspace.members.some(id => String(id) === userId)) return res.status(404).json({ message: 'Miembro no encontrado.' });
+    if (String(workspace.ownerId) === userId) return res.status(400).json({ message: 'El Owner conserva la administración de su espacio.' });
+    const target = await User.findById(userId);
+    if (target?.role === 'superAdmin') return res.status(400).json({ message: 'superAdmin conserva sus permisos de plataforma.' });
+    if (req.method === 'DELETE') {
+      await Workspace.updateOne({ _id: workspace._id }, { $pull: { members: userId, admins: userId, memberSettings: { userId } } });
+    } else {
+      if (!['member', 'admin'].includes(req.body.role)) return res.status(400).json({ message: 'Elige Miembro o Admin.' });
+      await Workspace.updateOne({ _id: workspace._id, members: userId }, req.body.role === 'admin' ? { $addToSet: { admins: userId } } : { $pull: { admins: userId } });
+    }
+    disconnectWorkspace(workspace._id);
+    res.json({ message: 'Permisos del espacio actualizados.' });
+  } catch (error) { next(error); }
+};
+export const listInvitations = async (req, res, next) => {
+  try { res.json({ invitations: await Invitation.find({ workspaceId: req.managedWorkspace._id }).sort({ createdAt: -1 }).limit(100) }); }
+  catch (error) { next(error); }
+};
+export const createInvitation = async (req, res, next) => {
+  try {
+    if (!workspaceAvailable(req.managedWorkspace)) return res.status(409).json({ message: 'Activa el espacio antes de invitar personas.' });
+    const days = req.body.expiresInDays ?? 7, maxUses = req.body.maxUses ?? 1;
+    if (!Number.isInteger(days) || days < 1 || days > 30 || !Number.isInteger(maxUses) || maxUses < 1 || maxUses > 1000) return res.status(400).json({ message: 'Usa 1–30 días de vigencia y 1–1000 usos.' });
+    const code = randomBytes(6).toString('hex').toUpperCase();
+    const invitation = await Invitation.create({ workspaceId: req.managedWorkspace._id, createdBy: req.user._id, codeHash: hashToken(code), maxUses, expiresAt: new Date(Date.now() + days * 86400000) });
+    const result = invitation.toObject(); delete result.codeHash;
+    res.status(201).json({ invitation: result, code });
+  } catch (error) { next(error); }
+};
+export const revokeInvitation = async (req, res, next) => {
+  try {
+    if (!mongoose.isObjectIdOrHexString(req.params.invitationId)) return res.status(400).json({ message: 'Invitación no válida.' });
+    const result = await Invitation.updateOne({ _id: req.params.invitationId, workspaceId: req.managedWorkspace._id }, { $set: { active: false } });
+    if (!result.matchedCount) return res.status(404).json({ message: 'Invitación no encontrada.' });
+    res.json({ message: 'Invitación revocada.' });
+  } catch (error) { next(error); }
+};
+export const joinWorkspace = async (req, res, next) => {
+  let invitation;
+  try {
+    const code = typeof req.body.invitationCode === 'string' ? req.body.invitationCode.trim().toUpperCase() : '';
+    if (!/^[A-Z0-9]{12}$/.test(code)) return res.status(400).json({ message: 'Invitación no válida.' });
+    const candidate = await Invitation.findOne({ codeHash: hashToken(code), active: true, expiresAt: { $gt: new Date() } });
+    const workspace = candidate && await Workspace.findById(candidate.workspaceId);
+    if (!workspaceAvailable(workspace)) return res.status(400).json({ message: 'Invitación no disponible.' });
+    if (effectiveWorkspaceRole(req.user, workspace)) return res.json(summary(req.user, workspace));
+    invitation = await Invitation.findOneAndUpdate({ _id: candidate._id, active: true, expiresAt: { $gt: new Date() }, $expr: { $lt: ['$uses', '$maxUses'] } }, { $inc: { uses: 1 } }, { new: true });
+    if (!invitation) return res.status(400).json({ message: 'Invitación sin usos disponibles.' });
+    const result = await Workspace.updateOne({ _id: workspace._id, status: 'active', deleting: false, members: { $ne: req.user._id } }, { $addToSet: { members: req.user._id } });
+    if (!result.modifiedCount) {
+      await Invitation.updateOne({ _id: invitation._id }, { $inc: { uses: -1 } });
+      invitation = null;
+    }
+    const updated = await Workspace.findById(workspace._id);
+    if (!effectiveWorkspaceRole(req.user, updated)) throw new Error('El espacio ya no está disponible.');
+    res.json(summary(req.user, updated));
+  } catch (error) {
+    if (invitation) await Invitation.updateOne({ _id: invitation._id }, { $inc: { uses: -1 } });
+    next(error);
+  }
 };

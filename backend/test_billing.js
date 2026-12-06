@@ -1,0 +1,250 @@
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import mongoose from 'mongoose';
+import Workspace from './src/models/Workspace.js';
+import User from './src/models/User.js';
+import Coupon from './src/models/Coupon.js';
+import Subscription from './src/models/Subscription.js';
+import BillingWebhook from './src/models/BillingWebhook.js';
+import { createBillingService, processBillingWebhook } from './src/services/billingService.js';
+import { manageWorkspace } from './src/controllers/platformController.js';
+
+const uri = process.env.TEST_MONGO_URI;
+assert.match(uri || '', /^mongodb:\/\/(127\.0\.0\.1|localhost):\d+\/?$/, 'Usa un MongoDB temporal local sin nombre de base.');
+const database = 'tableu_test_billing_' + randomBytes(8).toString('hex');
+const config = { available: true, environment: 'sandbox', origin: 'https://tableu.example.test' };
+let instant = new Date('2027-01-05T12:00:00Z');
+const now = () => new Date(instant);
+const remotes = new Map(), invoices = new Map(), payments = new Map();
+let createCount = 0, paymentReads = 0, amountUpdates = [], providerUpdates = [], failNextUpdate = false, failCreateResponse = false;
+const clone = value => structuredClone(value);
+const client = {
+  config,
+  async create(body) {
+    createCount++;
+    const id = 'remote-' + body.external_reference;
+    const remote = { ...body, id, collector_id: 100, payer_id: 200, init_point: 'https://www.mercadopago.com.mx/subscriptions/checkout?preapproval_id=' + id };
+    remotes.set(id, remote);
+    invoices.set(id, []);
+    if (failCreateResponse) { failCreateResponse = false; throw Object.assign(new Error('Response lost after accepted creation'), { code: 'PROVIDER_TIMEOUT' }); }
+    return clone(remote);
+  },
+  async get(id) { assert.ok(remotes.has(id)); return clone(remotes.get(id)); },
+  async update(id, body) {
+    if (failNextUpdate) { failNextUpdate = false; throw Object.assign(new Error('Temporary provider failure'), { code: 'PROVIDER_503' }); }
+    const remote = remotes.get(id);
+    providerUpdates.push(clone(body));
+    if (body.status) remote.status = body.status;
+    if (body.auto_recurring) {
+      Object.assign(remote.auto_recurring, body.auto_recurring);
+      amountUpdates.push(body.auto_recurring.transaction_amount);
+    }
+    return clone(remote);
+  },
+  async findByReference(ref) { return { results: [...remotes.values()].filter(item => item.external_reference === ref).map(clone) }; },
+  async invoices(id) { return clone(invoices.get(id)); },
+  async payment(id) { paymentReads++; return clone(payments.get(String(id))); },
+  async invoice(id) { return clone([...invoices.values()].flat().find(item => String(item.id) === String(id))); }
+};
+const billing = createBillingService({ client, now });
+async function addPayment(subscription, { amount, date, status = 'approved', liveMode = false, collector = 100 } = {}) {
+  const id = String(100000 + payments.size), invoiceId = String(200000 + payments.size);
+  const paidAt = new Date(date).toISOString();
+  const payment = { id, transaction_amount: amount, currency_id: 'MXN', status, live_mode: liveMode,
+    collector_id: collector, payer: { id: 200 }, external_reference: String(subscription._id), date_approved: paidAt, date_last_updated: paidAt };
+  const invoice = { id: invoiceId, preapproval_id: subscription.providerId, external_reference: String(subscription._id),
+    transaction_amount: amount, currency_id: 'MXN', debit_date: paidAt, date_created: paidAt, payment: { id, status } };
+  payments.set(id, payment);
+  invoices.get(subscription.providerId).push(invoice);
+  return payment;
+}
+try {
+  await mongoose.connect(uri, { dbName: database });
+  await Promise.all([Workspace.init(), User.init(), Coupon.init(), Subscription.init(), BillingWebhook.init()]);
+  const owner = await User.create({ name: 'Owner A', email: 'owner-a@example.test', password: randomBytes(24).toString('hex'), role: 'owner' });
+  const other = await User.create({ name: 'Owner B', email: 'owner-b@example.test', password: randomBytes(24).toString('hex'), role: 'owner' });
+  const member = { _id: new mongoose.Types.ObjectId(), role: 'member' };
+  await assert.rejects(billing.checkout(member, {}), error => error.status === 403);
+  await Coupon.create({ code: 'ONLY10', kind: 'percent', value: 10, maxUses: 1, createdBy: owner._id });
+  const requestA = { name: 'Equipo A', plan: 'monthly', couponCode: 'ONLY10', requestId: randomUUID() };
+  const requestB = { name: 'Equipo B', plan: 'monthly', couponCode: 'ONLY10', requestId: randomUUID() };
+  const concurrent = await Promise.allSettled([billing.checkout(owner, requestA), billing.checkout(other, requestB)]);
+  assert.equal(concurrent.filter(item => item.status === 'fulfilled').length, 1, 'Only one checkout can reserve the last coupon use');
+  const winner = concurrent[0].status === 'fulfilled' ? owner : other;
+  const input = concurrent[0].status === 'fulfilled' ? requestA : requestB;
+  let purchase = await billing.checkout(winner, input);
+  let subscription = await Subscription.findById(purchase.subscription._id);
+  assert.equal(createCount, 1, 'Retry reuses one provider subscription');
+  assert.equal(await Workspace.countDocuments({ _id: subscription.workspaceId }), 1);
+  assert.equal((await Workspace.findById(subscription.workspaceId)).status, 'pending');
+  assert.equal((await Coupon.findOne({ code: 'ONLY10' })).usedBy.length, 0, 'Starting checkout is not a completed use');
+  await assert.rejects(billing.checkout(winner, { ...input, name: 'Changed' }), error => error.code === 'IDEMPOTENCY_CONFLICT');
+  remotes.get(subscription.providerId).status = 'authorized';
+  await billing.reconcile(subscription._id);
+  assert.equal((await Workspace.findById(subscription.workspaceId)).status, 'pending', 'Authorization alone never grants paid access');
+  const p1 = await addPayment(subscription, { amount: 135, date: instant });
+  await billing.reconcile(subscription._id);
+  subscription = await Subscription.findById(subscription._id);
+  assert.equal(subscription.paidCycles, 1);
+  assert.equal(subscription.nextAmountCents, 13000);
+  assert.equal((await Workspace.findById(subscription.workspaceId)).status, 'active');
+  assert.equal((await Coupon.findOne({ code: 'ONLY10' })).usedBy.length, 1);
+  assert.equal((await Coupon.findOne({ code: 'ONLY10' })).reservations.length, 0);
+  const readsBeforeWebhook = paymentReads;
+  await processBillingWebhook({ topic: 'payment', resourceId: p1.id }, billing, client);
+  assert.equal(paymentReads, readsBeforeWebhook + 1, 'A signed payment event bypasses the history cache');
+  const readsAfterWebhook = paymentReads;
+  await billing.reconcile(subscription._id);
+  assert.equal(paymentReads, readsAfterWebhook, 'Unchanged payment history is not fetched again every minute');
+  assert.equal((await Subscription.findById(subscription._id)).paidCycles, 1, 'Repeated and out-of-order events never extend paid access');
+  instant = new Date('2027-02-05T12:00:00Z');
+  await addPayment(subscription, { amount: 130, date: instant });
+  failNextUpdate = true;
+  await assert.rejects(billing.reconcile(subscription._id), error => error.code === 'PROVIDER_503');
+  assert.equal((await Subscription.findById(subscription._id)).lastError, 'PROVIDER_503');
+  await billing.reconcile(subscription._id);
+  subscription = await Subscription.findById(subscription._id);
+  assert.equal(subscription.paidCycles, 2);
+  assert.equal(subscription.nextAmountCents, 11000, 'A failed price change retries durably');
+  instant = new Date('2027-03-05T12:00:00Z');
+  await addPayment(subscription, { amount: 110, date: instant });
+  await billing.reconcile(subscription._id);
+  assert.equal((await Subscription.findById(subscription._id)).nextAmountCents, 10000);
+  instant = new Date('2027-04-05T12:00:00Z');
+  const p4 = await addPayment(subscription, { amount: 100, date: instant });
+  await billing.reconcile(subscription._id);
+  assert.equal((await Subscription.findById(subscription._id)).nextAmountCents, 10000);
+  payments.get(p4.id).status = 'refunded';
+  payments.get(p4.id).date_last_updated = '2027-04-06T12:00:00Z';
+  instant = new Date('2027-04-06T12:00:00Z');
+  await billing.reconcile(subscription._id);
+  assert.equal((await Workspace.findById(subscription.workspaceId)).paidUntil.toISOString(), '2027-04-05T12:00:00.000Z', 'A refunded current period no longer grants access');
+  const paidUntil = (await Subscription.findById(subscription._id)).paidUntil;
+  await billing.setStatus(subscription._id, 'canceled');
+  assert.equal(remotes.get(subscription.providerId).status, 'canceled');
+  assert.deepEqual((await Subscription.findById(subscription._id)).paidUntil, paidUntil, 'Cancellation preserves historical paid entitlement');
+
+  const annualPurchase = await billing.checkout(owner, { name: 'Anual', plan: 'annual', requestId: randomUUID() });
+  let annual = await Subscription.findById(annualPurchase.subscription._id);
+  remotes.get(annual.providerId).status = 'authorized';
+  await addPayment(annual, { amount: 1200, date: '2027-04-06T12:00:00Z' });
+  await billing.reconcile(annual._id);
+  annual = await Subscription.findById(annual._id);
+  assert.equal(annual.paidUntil.toISOString(), '2028-04-06T12:00:00.000Z');
+  const trialUntil = new Date('2028-06-06T12:00:00Z');
+  await billing.setStatus(annual._id, 'paused', trialUntil);
+  await Workspace.updateOne({ _id: annual.workspaceId }, { $set: { trialUntil } });
+  assert.equal(remotes.get(annual.providerId).status, 'paused', 'Trial stops future provider charges');
+  remotes.get(annual.providerId).auto_recurring.transaction_amount = 1500;
+  const updateStart = providerUpdates.length;
+  instant = new Date('2028-06-07T12:00:00Z');
+  await billing.reconcile(annual._id);
+  assert.deepEqual(providerUpdates.slice(updateStart).map(update => Object.keys(update)[0]), ['auto_recurring', 'status'], 'Correct price must be applied before resuming a potentially immediate debit');
+  assert.equal(remotes.get(annual.providerId).status, 'authorized', 'Authorized subscription resumes only after gifted period');
+  remotes.get(annual.providerId).status = 'paused';
+  await billing.reconcile(annual._id);
+  assert.equal(remotes.get(annual.providerId).status, 'paused', 'A later customer pause in Mercado Pago must not be undone by old resume intent');
+  remotes.get(annual.providerId).status = 'canceled';
+  await assert.rejects(billing.setStatus(annual._id, 'authorized'), error => error.code === 'SUBSCRIPTION_CANCELLED');
+  assert.equal((await Subscription.findById(annual._id)).status, 'cancelled');
+
+  const wrongPurchase = await billing.checkout(owner, { name: 'Wrong payment', plan: 'monthly', requestId: randomUUID() });
+  const wrong = await Subscription.findById(wrongPurchase.subscription._id);
+  remotes.get(wrong.providerId).status = 'authorized';
+  await addPayment(wrong, { amount: 1, date: instant });
+  await assert.rejects(billing.reconcile(wrong._id), error => error.code === 'PAYMENT_AMOUNT_MISMATCH');
+  assert.equal((await Workspace.findById(wrong.workspaceId)).status, 'pending');
+  assert.equal((await Subscription.findById(wrong._id)).status, 'review');
+  assert.equal(remotes.get(wrong.providerId).status, 'paused');
+
+  await Coupon.create({ code: 'EXPIRE', kind: 'fixed', value: 5, maxUses: 1, createdBy: owner._id });
+  const abandoned = await billing.checkout(other, { name: 'Abandoned', plan: 'monthly', couponCode: 'EXPIRE', requestId: randomUUID() });
+  const abandonedSub = await Subscription.findById(abandoned.subscription._id);
+  instant = new Date(instant.getTime() + 25 * 3600000);
+  await billing.reconcile(abandonedSub._id);
+  assert.equal(remotes.get(abandonedSub.providerId).status, 'canceled');
+  assert.equal((await Coupon.findOne({ code: 'EXPIRE' })).reservations.length, 0, 'Abandoned checkouts release their reservation after provider cancellation');
+  const retryInput = { name: 'Lost response', plan: 'monthly', requestId: randomUUID() };
+  failCreateResponse = true;
+  const beforeCreate = createCount;
+  await assert.rejects(billing.checkout(other, retryInput), error => error.code === 'PROVIDER_TIMEOUT');
+  const recovered = await billing.checkout(other, retryInput);
+  assert.ok(recovered.checkoutUrl);
+  assert.equal(createCount, beforeCreate + 1, 'A lost provider response recovers by reference without duplicating subscriptions');
+
+  const monthEndPurchase = await billing.checkout(owner, { name: 'Calendar anchor', plan: 'monthly', requestId: randomUUID() });
+  const monthEnd = await Subscription.findById(monthEndPurchase.subscription._id);
+  remotes.get(monthEnd.providerId).status = 'authorized';
+  await addPayment(monthEnd, { amount: 150, date: '2027-01-31T12:00:00Z' });
+  await billing.reconcile(monthEnd._id);
+  await addPayment(monthEnd, { amount: 130, date: '2027-02-28T12:00:00Z' });
+  await billing.reconcile(monthEnd._id);
+  assert.equal((await Subscription.findById(monthEnd._id)).paidUntil.toISOString(), '2027-03-31T12:00:00.000Z', 'February must preserve the original month-end billing day');
+
+  const wrongEnvironmentPurchase = await billing.checkout(owner, { name: 'Wrong environment', plan: 'monthly', requestId: randomUUID() });
+  const wrongEnvironment = await Subscription.findById(wrongEnvironmentPurchase.subscription._id);
+  remotes.get(wrongEnvironment.providerId).status = 'authorized';
+  await addPayment(wrongEnvironment, { amount: 150, date: instant, liveMode: true });
+  await assert.rejects(billing.reconcile(wrongEnvironment._id), error => error.code === 'PAYMENT_MISMATCH');
+  assert.equal((await Workspace.findById(wrongEnvironment.workspaceId)).status, 'pending', 'Production payments never activate sandbox subscriptions');
+
+  const latePurchase = await billing.checkout(owner, { name: 'Delayed notification', plan: 'monthly', requestId: randomUUID() });
+  const late = await Subscription.findById(latePurchase.subscription._id);
+  remotes.get(late.providerId).status = 'authorized';
+  await addPayment(late, { amount: 150, date: '2027-01-10T12:00:00Z' });
+  await billing.reconcile(late._id);
+  assert.equal((await Subscription.findById(late._id)).paidUntil.toISOString(), '2027-02-10T12:00:00.000Z');
+  assert.equal((await Workspace.findById(late.workspaceId)).status, 'pending', 'An old payment notification cannot grant a new month today');
+
+  const invoiceForFourth = invoices.get(subscription.providerId).find(invoice => invoice.payment.id === p4.id);
+  const replacementId = 'replaced-payment';
+  payments.set(replacementId, { ...payments.get(p4.id), id: replacementId, status: 'approved' });
+  invoiceForFourth.payment.id = replacementId;
+  await assert.rejects(billing.reconcile(subscription._id), error => error.code === 'INVOICE_PAYMENT_CHANGED');
+  assert.equal((await Subscription.findById(subscription._id)).payments.length, 4, 'A replacement payment on the same invoice cannot grant another period');
+
+  const leasePurchase = await billing.checkout(owner, { name: 'Lease fencing', plan: 'monthly', requestId: randomUUID() });
+  const leaseSubscription = await Subscription.findById(leasePurchase.subscription._id);
+  remotes.get(leaseSubscription.providerId).status = 'authorized';
+  remotes.get(leaseSubscription.providerId).auto_recurring.transaction_amount = 999;
+  const originalInvoices = client.invoices;
+  const updateCountBeforeStaleWorker = providerUpdates.length;
+  client.invoices = async id => {
+    if (id === leaseSubscription.providerId) await Subscription.updateOne({ _id: leaseSubscription._id }, {
+      $set: { lockToken: 'new-operation', lockUntil: new Date(instant.getTime() + 180000), status: 'cancelled' }, $inc: { __v: 1 }
+    });
+    return originalInvoices(id);
+  };
+  await assert.rejects(billing.reconcile(leaseSubscription._id), error => error.code === 'BILLING_LEASE_LOST');
+  const afterStaleWorker = await Subscription.findById(leaseSubscription._id);
+  assert.equal(afterStaleWorker.status, 'cancelled');
+  assert.equal(afterStaleWorker.lockToken, 'new-operation', 'An old worker cannot release the new operation lock');
+  assert.equal(providerUpdates.length, updateCountBeforeStaleWorker, 'An old worker cannot mutate the provider after losing its lease');
+  client.invoices = originalInvoices;
+  await Subscription.updateOne({ _id: leaseSubscription._id }, { $unset: { lockToken: 1, lockUntil: 1 } });
+
+  const heartbeatPurchase = await billing.checkout(owner, { name: 'Lease heartbeat', plan: 'monthly', requestId: randomUUID() });
+  const heartbeatSubscription = await Subscription.findById(heartbeatPurchase.subscription._id);
+  client.invoices = async id => { await new Promise(resolve => setTimeout(resolve, 500)); return originalInvoices(id); };
+  const shortLease = createBillingService({ client, leaseMs: 150 });
+  await shortLease.reconcile(heartbeatSubscription._id);
+  assert.equal((await Subscription.findById(heartbeatSubscription._id)).lockToken, undefined, 'Heartbeat keeps a slow reconciliation safe beyond the original lease duration');
+  client.invoices = originalInvoices;
+
+  const outagePurchase = await billing.checkout(other, { name: 'Administrative block', plan: 'monthly', requestId: randomUUID() });
+  const outageSubscription = await Subscription.findById(outagePurchase.subscription._id);
+  const originalEnabled = process.env.MP_ENABLED;
+  process.env.MP_ENABLED = 'false';
+  let blockedResponse;
+  const response = { json(value) { blockedResponse = value; return this; }, status(value) { this.statusCode = value; return this; } };
+  await manageWorkspace({ params: { id: String(outageSubscription.workspaceId) }, user: { ...owner.toObject(), role: 'superAdmin' }, body: { action: 'suspend', reason: 'Abuse investigation' } }, response, error => { throw error; });
+  if (originalEnabled === undefined) delete process.env.MP_ENABLED; else process.env.MP_ENABLED = originalEnabled;
+  assert.equal((await Workspace.findById(outageSubscription.workspaceId)).status, 'suspended', 'Provider outage cannot prevent administrative access removal');
+  assert.equal(blockedResponse.billingPending, true);
+  assert.equal((await Subscription.findById(outageSubscription._id)).desiredStatus, 'canceled', 'Billing intent survives provider outage and is retried later');
+
+  console.log('PASS billing: owner authorization, concurrent coupons, idempotent checkout/webhooks, verified payments, monthly tiers, annual periods, durable retries, refunds, trial pause/resume and cancellation.');
+} finally {
+  await mongoose.connection.dropDatabase();
+  await mongoose.disconnect();
+}

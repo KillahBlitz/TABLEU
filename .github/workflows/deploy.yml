@@ -3,8 +3,6 @@ name: TABLEU CI/CD
 on:
   push:
     branches: [devel, main]
-  pull_request:
-    branches: [devel, main]
   workflow_dispatch:
 
 permissions:
@@ -17,7 +15,7 @@ concurrency:
 jobs:
   frontend_tests:
     name: Pruebas frontend
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/devel'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/devel'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -37,7 +35,7 @@ jobs:
 
   backend_tests:
     name: Pruebas backend
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/devel'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/devel'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -67,7 +65,7 @@ jobs:
   image:
     name: Build image
     needs: [frontend_tests, backend_tests]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/devel'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/devel'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -155,9 +153,6 @@ jobs:
           BACKEND_IMAGE: ${{ needs.image.outputs.backend }}
           FRONTEND_IMAGE: ${{ needs.image.outputs.frontend }}
           RELEASE_ID: ${{ github.run_id }}-${{ github.run_attempt }}
-          MONGO_URI: ${{ secrets.MONGO_URI }}
-          JWT_SECRET: ${{ secrets.JWT_SECRET }}
-          DEFAULT_ADMIN_PASSWORD: ${{ secrets.DEFAULT_ADMIN_PASSWORD }}
 
   deploy_prod:
     name: Deploy K8s to prod
@@ -182,6 +177,3 @@ jobs:
         env:
           DEPLOY_NAMESPACE: tableu
           RELEASE_ID: ${{ github.run_id }}-${{ github.run_attempt }}
-          MONGO_URI: ${{ secrets.MONGO_URI }}
-          JWT_SECRET: ${{ secrets.JWT_SECRET }}
-          DEFAULT_ADMIN_PASSWORD: ${{ secrets.DEFAULT_ADMIN_PASSWORD }}

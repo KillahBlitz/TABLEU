@@ -1,4 +1,5 @@
 import express from 'express';
+import { requireWorkspace } from '../middlewares/workspaceMiddleware.js';
 import {
   getRoles,
   createRole,
@@ -9,7 +10,7 @@ import { requireAdmin } from '../middlewares/roleMiddleware.js';
 
 const router = express.Router();
 
-router.use(protect);
+router.use(protect, requireWorkspace);
 
 router.get('/', getRoles);
 router.post('/', requireAdmin, createRole);

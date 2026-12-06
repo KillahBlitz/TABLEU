@@ -1,65 +1,112 @@
-# TABLEU - Enterprise Agile Kanban & KPI Platform
+# TABLEU
 
-Sistema integral de gestión ágil visual con Tablero Kanban (4 columnas), Backlog, Épicas, Sprints, métricas de rendimiento (KPIs) por horas y dificultad, gobernado por un sistema estricto de roles (RBAC).
+Un espacio para organizar el trabajo de equipos pequeños: Kanban, backlog, sprints, mapas colaborativos, archivos, métricas y seguimiento del equipo. La portada pública presenta TABLEU y sus planes; la aplicación conserva su estilo oscuro con acentos cian.
 
----
+## Recorrido del servicio
 
-## Servicios Activos
+- `/`: presentación, funciones, ejemplos de uso y precios.
+- `/adquirir`: crear cuenta Owner → nombrar espacio → elegir plan y cupón → continuar al checkout alojado de Mercado Pago.
+- `/login`: iniciar sesión o registrarse como Miembro con una invitación válida.
+- `/recuperar` y `/restablecer`: solicitar correo y cambiar la contraseña con un enlace de un solo uso.
+- `/espacios`: suscripciones y administración de los espacios propios; invitaciones y permisos de sus integrantes.
+- `/plataforma`: administración exclusiva de superAdmin, cupones, espacios gratuitos, suspensiones, cortesías e historial de acciones.
 
-- **Frontend (React + Vite + TSParticles):** [http://localhost:5173](http://localhost:5173)
-- **Backend (Node.js + Express + MongoDB):** [http://localhost:5001](http://localhost:5001)
-- **Health Check API:** [http://localhost:5001/api/health](http://localhost:5001/api/health)
+Una compra queda pendiente hasta verificar el pago aprobado con Mercado Pago. Volver del checkout o autorizar una suscripción no activa por sí solo el espacio. Sin credenciales de pago configuradas, la contratación aparece deshabilitada; no se simulan cobros exitosos.
 
----
+## Planes y cupones
 
-## Inicio Rápido
+El precio es por espacio, en pesos mexicanos. Los miembros invitados no generan cargos adicionales.
 
-Usa Node 24 y configura `backend/.env` a partir de `backend/.env.example` con tu MongoDB local y claves propias.
+| Plan | Precio |
+| --- | --- |
+| Mensual, primer cobro | $150 MXN |
+| Mensual, segundo cobro | $130 MXN |
+| Mensual, tercer cobro | $110 MXN |
+| Mensual, cuarto cobro y siguientes | $100 MXN |
+| Anual | $1,200 MXN por 12 meses, con renovación anual |
 
-1. **Backend:**
-   ```bash
-   cd backend
-   npm ci
-   npm run dev
-   ```
-2. **Frontend:**
-   ```bash
-   cd frontend
-   npm ci
-   npm run dev
-   ```
-3. **Pruebas de despliegue con MongoDB temporal local:**
-   ```bash
-   TEST_MONGO_URI=mongodb://127.0.0.1:27017 node backend/test_deployment.js
-   ```
+Los importes se calculan en el servidor, en centavos. La secuencia mensual depende de los ciclos pagados de cada suscripción. Cancelar la renovación conserva los datos y el acceso durante el periodo ya pagado. Esta versión todavía no permite contratar otra suscripción para ese mismo espacio cancelado: para recuperar su acceso posteriormente hay que contactar a la administración. Comprar otro espacio crea uno nuevo.
 
-Consulta la [guía de despliegue en K3s](GUIA_DESPLIEGUE.md).
+superAdmin puede crear códigos de descuento de seis letras/números, definir porcentaje o importe fijo, límite de usos, fechas de vigencia y duración del descuento, activarlos, desactivarlos y retirarlos. Los descuentos contratados se conservan como copia en la suscripción. El checkout reserva un uso y solo lo consume al confirmar el primer pago; una compra abandonada se cancela antes de liberar su reserva. Las cortesías gratuitas se administran desde Plataforma.
 
 ## Áreas de trabajo y permisos
 
-- La única cuenta predeterminada es `jacobo.monroy@tableu.io`, con rol `superAdmin`. Su contraseña inicial sigue viniendo de `DEFAULT_ADMIN_PASSWORD`; una cuenta existente conserva su contraseña.
-- `superAdmin` ve todas las áreas. Desde **Administrar áreas** puede crearlas, renombrarlas, eliminarlas y asignar administradores y desarrolladores. Desde **Usuarios y roles** puede cambiar el rol de las cuentas registradas.
-- `admin` conserva la gestión de historias, épicas, sprints, mapas, métricas y equipo dentro de sus áreas asignadas. No puede crear áreas ni cambiar sus integrantes ni convertirse en `superAdmin`.
-- `developer` accede únicamente a las áreas asignadas y conserva sus permisos de trabajo sobre historias. Las cuentas nuevas se registran como desarrolladores sin áreas hasta que `superAdmin` les dé acceso.
-- El selector **Área de trabajo** cambia todos los módulos y recuerda la selección por usuario. Los adjuntos y la colaboración en tiempo real también se restringen al área.
+| Rol | Alcance |
+| --- | --- |
+| **Super Admin** | Acceso a la plataforma completa. Administra cuentas, cupones, todos los espacios, cortesías y suspensiones. |
+| **Owner** | Adquiere varios espacios, administra los suyos, invita personas y asigna o retira el rol Admin dentro de cada espacio. |
+| **Admin** | Gestiona el tablero, historias, sprints, mapas, equipo, métricas y asistencia de los espacios donde fue designado. |
+| **Miembro** | Trabaja en los espacios a los que fue invitado, con los permisos básicos existentes. No paga por su cuenta. |
 
-Al iniciar por primera vez esta versión, una migración crea **Principal**, mueve allí los datos existentes y mantiene el acceso del equipo existente. Elimina las cuentas predeterminadas de Christopher y Lizbeth, transfiere sus referencias en tareas a Jacobo y elimina sus registros personales de asistencia. La migración es reanudable y no se repite después de completarse. Eliminar un área borra su contenido y sus archivos tras la confirmación en pantalla.
+Owner y superAdmin son roles de cuenta. Admin es un permiso por espacio: administrar un equipo no concede permisos sobre otro. Un Owner invitado a un espacio ajeno tiene allí los permisos que le asignaron. Convertirse en Owner para comprar no eleva sus permisos en los espacios de otras personas.
 
-La API de datos requiere el encabezado `X-Workspace-Id`, además del token de sesión. Las pruebas de `backend/test_deployment.js` comprueban migración, aislamiento entre áreas, los tres roles, adjuntos, WebSocket y revocación de accesos usando una base y una carpeta de archivos temporales.
+La única cuenta predeterminada es `jacobo.monroy@tableu.io`, con rol `superAdmin`. `DEFAULT_ADMIN_PASSWORD` solo establece su contraseña inicial; una cuenta existente conserva la contraseña guardada.
+
+La migración SaaS conserva los espacios actuales como gratuitos y activos. Los antiguos administradores mantienen esa capacidad dentro de sus espacios asignados; las cuentas `developer` pasan a `member`. La migración anterior de áreas continúa siendo reanudable y conserva historias, mapas y adjuntos existentes. Las sesiones de la versión anterior se cierran al cambiar al nuevo mecanismo de autenticación.
+
+La API de datos requiere `X-Workspace-Id`. El servidor obtiene los permisos actuales desde MongoDB y valida la pertenencia de historias, sprints, épicas y adjuntos. Las funciones laborales y horas requeridas se guardan por espacio para evitar que una administración cambie datos de otro equipo. Los sockets también verifican sesión, espacio y permisos; se desconectan al suspender, retirar acceso o vencer la sesión.
+
+## Sesiones y recuperación
+
+El navegador utiliza cookies HttpOnly, Secure en producción y SameSite=Lax. El JWT de acceso dura 15 minutos y valida firma HS256, emisor, audiencia, usuario y sesión vigente. La renovación usa un secreto aleatorio rotatorio guardado como hash en MongoDB, con duración máxima de 30 días. El JWT no contiene permisos autoritativos ni se guarda en localStorage.
+
+Cerrar sesión revoca la sesión en el servidor. Cambiar contraseña revoca todas las sesiones. Los intentos de acceso, registro e invitación tienen límites compartidos en MongoDB. Las escrituras validan el origen configurado; el webhook de Mercado Pago verifica su firma independiente. Detrás del túnel y las políticas de red suministradas, el límite identifica al visitante por la IP validada de Cloudflare. Los adjuntos HTML, SVG y otros documentos se entregan como descargas con restricciones de ejecución; solo las imágenes de mapa de bits se muestran directamente.
+
+Recuperar contraseña requiere SMTP. El enlace vence a los 20 minutos, se usa una sola vez y su token se guarda como hash. El token viaja en el fragmento del enlace y no en la URL enviada a Nginx. La respuesta de recuperación es genérica. Si SMTP no está configurado, la interfaz está disponible pero no se envían correos.
+
+## Preparar Kubernetes antes del primer despliegue SaaS
+
+Consulta [GUIA_SAAS.md](GUIA_SAAS.md). En eye se conserva la ruta `~/apps/tableu-setup/actions-runner`, el mismo usuario y los accesos locales a ambos clústeres.
+
+Copia `scripts/setup-saas-secrets.sh` a esa carpeta y ejecútalo una vez para cada entorno:
+
+```bash
+cd ~/apps/tableu-setup/actions-runner
+bash setup-saas-secrets.sh preproduction
+bash setup-saas-secrets.sh production
+```
+
+El preparador solicita usuario, contraseña, host y puerto de MongoDB. Guarda `MONGO_USERNAME` y `MONGO_PASSWORD` en el Secret `tableu-mongodb-auth`, y los ajustes de conexión en el ConfigMap `tableu-mongodb`. El host predeterminado es `mongodb.data-services.svc.cluster.local` y el puerto `27017`. El backend construye la URI y codifica los caracteres especiales de las credenciales. `MONGO_DB=tableu_db` se declara directamente en `env` del backend de cada Deployment, independientemente de `authSource`.
+
+Para preparar solamente MongoDB de preproducción, ejecuta `bash setup-saas-secrets.sh preproduction --mongo-only`: no configura pagos, correo ni claves de sesión. Si ya hay una URI antigua en Kubernetes, el script recupera sus credenciales en memoria y permite conservarlas con Enter.
+
+Los ConfigMaps contienen ajustes públicos y los Secrets contienen MongoDB, JWT, Mercado Pago y SMTP. Actions verifica que existan y despliega; ya no recibe estas credenciales desde GitHub ni las sobrescribe. El script conserva las claves actuales y no reinicia los pods. Los pagos permanecen deshabilitados hasta configurar y activar `MP_ENABLED`.
 
 ## Despliegue con GitHub Actions
 
-- `devel` → Environment/namespace `tableu-dev` → `https://tableu-dev.kinasisdev.com`.
-- `main` → Environment/namespace `tableu` → `https://tableu.kinasisdev.com`.
-- Un único manifiesto por entorno: `k8s/devel/deployment.yaml` y `k8s/prod/deployment.yaml`.
-- Runner de TABLEU en `~/apps/tableu-setup/actions-runner`, como `kinasis-eye`, con accesos locales a K3s.
-- Tres secrets por entorno: `MONGO_URI`, `JWT_SECRET` y `DEFAULT_ADMIN_PASSWORD`.
-- Frontend y backend en imágenes GHCR públicas; adjuntos en un PVC por entorno y MongoDB en la infraestructura existente.
+```text
+k8s/
+├── devel/deployment.yaml
+└── prod/deployment.yaml
+```
 
-En `devel`, las pruebas unitarias de frontend y backend corren en paralelo; también se comprueban integración con MongoDB temporal y compilación. Después se construyen y prueban las dos imágenes y se ejecuta **Deploy K8s to devel**. En `main` solo se ejecuta **Deploy K8s to prod**, reutilizando los mismos digests del último despliegue correcto de `devel`, sin repetir pruebas ni construir imágenes. Los pull requests solo ejecutan pruebas.
+- `devel`: pruebas de frontend y backend en paralelo → construcción y prueba de las dos imágenes → despliegue a `tableu-dev`.
+- `main`: solo despliegue a `tableu`, reutilizando las imágenes del último despliegue correcto de `devel`.
+- Abrir un pull request no crea otra ejecución. Un push o merge sí activa el flujo de su rama. También hay ejecución manual.
 
-Antes de promover por primera vez, completa un despliegue de `devel` con este nuevo workflow: crea el registro `tableu-release` que necesita producción. `main` debe tener el mismo contenido completo del repositorio que esa versión de `devel`. La [guía](GUIA_DESPLIEGUE.md#6-publicar-producción) explica cómo promover y qué hacer si las ramas divergen. Se conservan los runners, secretos, túneles y datos actuales.
+Antes de promover, `main` debe contener exactamente los archivos probados en `devel`. La [guía de despliegue](GUIA_DESPLIEGUE.md) explica la promoción. Actions espera los pods de la aplicación; el dominio y Cloudflare se revisan aparte. MongoDB y el PVC de adjuntos se conservan.
 
-Actions termina cuando los pods de la aplicación están listos en Kubernetes. El dominio y Cloudflare se comprueban por separado; no se hacen peticiones al dominio público durante el despliegue.
+## Desarrollo y pruebas
 
-Pruebas unitarias: `npm run test:unit --prefix frontend` y `npm run test:unit --prefix backend`. Las pruebas de promoción se ejecutan con `python3 -B -m unittest discover -s tests/deploy -p "test_*.py"`; simulan Kubernetes sin acceder a los clústeres.
+Usa Node 24. Copia `backend/.env.example` a `backend/.env`, configura MongoDB **local** y genera valores propios para `JWT_SECRET` y `DEFAULT_ADMIN_PASSWORD`. `APP_ORIGIN=http://localhost:5173` corresponde al frontend local. Mercado Pago y SMTP pueden permanecer deshabilitados.
+
+```sh
+npm ci --prefix backend
+npm ci --prefix frontend
+npm run dev --prefix backend
+# En otra terminal:
+npm run dev --prefix frontend
+```
+
+```sh
+npm run test:unit --prefix frontend
+npm run test:unit --prefix backend
+npm run build --prefix frontend
+python3 -B -m unittest discover -s tests/deploy -p 'test_*.py'
+# Solo contra una instancia MongoDB local desechable, sin nombre de base:
+TEST_MONGO_URI=mongodb://127.0.0.1:27017 npm run test:integration --prefix backend
+```
+
+Las pruebas de integración crean y eliminan bases y archivos temporales. Cubren migración, cookies y JWT, invitaciones, aislamiento, cambios de permisos, recuperación, adjuntos, sockets y suscripciones. La facturación usa un proveedor simulado para comprobar importes, duplicados, cupones concurrentes, fallos, reintentos, cancelaciones y cortesías. Los antiguos scripts de prueba distintos de `test_deployment.js`, `test_workspaces.js`, `test_saas.js` y `test_billing.js` no forman parte de esta suite; no los ejecutes contra entornos reales.
+
+Antes de habilitar compras en producción, completa una compra y renovación en el entorno de pruebas de tu cuenta Mercado Pago, verifica sus notificaciones, cambios de importe, pausas, reanudaciones y cancelación. La integración local no sustituye esa comprobación con el proveedor. El backend debe permanecer disponible para actualizar el siguiente importe antes del próximo cobro; una caída prolongada puede impedir esa actualización. Configura SMTP para ofrecer recuperación de contraseña operativa.

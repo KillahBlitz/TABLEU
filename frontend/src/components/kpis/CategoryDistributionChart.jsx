@@ -16,10 +16,10 @@ export const CategoryDistributionChart = ({ usersKpi = [] }) => {
       <div className="kpi-section">
         <h3 className="kpi-section-title" style={{ margin: 0 }}>
           <BarChart3 size={20} color="var(--accent-todo)" />
-          Distribución de Tareas por Tipo (Histogramas por Desarrollador)
+          Distribución de Tareas por Tipo (Histogramas por Miembro)
         </h3>
         <p style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '24px' }}>
-          No hay desarrolladores registrados en este ciclo.
+          No hay miembros registrados en este ciclo.
         </p>
       </div>
     );
@@ -46,7 +46,7 @@ export const CategoryDistributionChart = ({ usersKpi = [] }) => {
             onChange={(e) => setSelectedUserFilter(e.target.value)}
             style={{ minWidth: '220px' }}
           >
-            <option value="all">Todos los Desarrolladores ({usersKpi.length})</option>
+            <option value="all">Todos los Miembros ({usersKpi.length})</option>
             {usersKpi.map((u) => (
               <option key={u.userId} value={u.userId}>
                 {u.userName} ({u.totalAssigned} tareas)

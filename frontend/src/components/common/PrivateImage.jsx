@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useWorkspace } from '../../context/WorkspaceContext';
-import { UPLOAD_BASE, workspaceHeaders } from '../../services/api';
+import { UPLOAD_BASE, workspaceHeaders, refreshSession } from '../../services/api';
 
 export const usePrivateImage = source => {
   const { activeWorkspace } = useWorkspace();
@@ -15,7 +15,9 @@ export const usePrivateImage = source => {
     const apiOrigin = new URL(UPLOAD_BASE || window.location.origin).origin;
     // Never send the user's credentials to external images.
     const headers = url.origin === apiOrigin ? workspaceHeaders(workspaceId) : {};
-    fetch(url, { headers, signal: controller.signal }).then(async response => {
+    const load = () => fetch(url, { headers, credentials: url.origin === apiOrigin ? 'include' : 'omit', signal: controller.signal });
+    load().then(async response => {
+      if (response.status === 401 && url.origin === apiOrigin) { await refreshSession(); response = await load(); }
       if (!response.ok) throw new Error('Imagen no disponible');
       const blob = await response.blob();
       if (controller.signal.aborted) return;

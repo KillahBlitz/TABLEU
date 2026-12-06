@@ -8,6 +8,7 @@ dotenv.config();
 
 export const seedInitialRoles = async () => {
   const initialRoles = [
+    { name: 'member', label: 'Miembro', color: '#00E5FF', description: 'Integrante del equipo' },
     {
       name: 'devRH',
       label: 'devRH',
@@ -35,7 +36,7 @@ export const seedInitialRoles = async () => {
   ];
 
   for (const r of initialRoles) {
-    const existing = await Role.findOne({ name: r.name });
+    const existing = await Role.findOne({ name: r.name, workspaceId: null });
     if (!existing) {
       await Role.create(r);
       console.log(`Seeded role: ${r.name}`);

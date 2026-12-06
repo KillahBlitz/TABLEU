@@ -1,4 +1,4 @@
-import api, { workspaceHeaders, API_BASE } from './api';
+import api, { workspaceHeaders, API_BASE, refreshSession } from './api';
 
 export const boardService = {
   getStories: (params = {}) => {
@@ -27,9 +27,10 @@ export const boardService = {
     `/api/stories/${storyId}/attachments/${attachmentId}/download`,
 
   downloadAttachment: async (storyId, attachment) => {
-    const response = await fetch(`${API_BASE}/stories/${storyId}/attachments/${attachment._id}/download`, {
-      headers: workspaceHeaders()
-    });
+    const headers = workspaceHeaders();
+    const load = () => fetch(`${API_BASE}/stories/${storyId}/attachments/${attachment._id}/download`, { headers, credentials: 'include' });
+    let response = await load();
+    if (response.status === 401) { await refreshSession(); response = await load(); }
 
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}));

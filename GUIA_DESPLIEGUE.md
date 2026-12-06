@@ -21,9 +21,9 @@ k8s/
 └── prod/deployment.yaml
 ```
 
-Cada archivo reúne namespace, ConfigMap, Deployments, Services, PVC, políticas de red y túnel del entorno. El script sustituye `${BACKEND_IMAGE}`, `${FRONTEND_IMAGE}` y `${RELEASE_ID}` antes de aplicarlo; no apliques el YAML directamente con esos marcadores. Los Secrets de ejecución y el ConfigMap `tableu-release` se generan durante el despliegue. Se conservan los nombres de los recursos y el PVC: no borres ni recrees los entornos ya desplegados.
+Cada archivo reúne namespace, ConfigMap, Deployments, Services, PVC, políticas de red y túnel del entorno. El script sustituye `${BACKEND_IMAGE}`, `${FRONTEND_IMAGE}` y `${RELEASE_ID}` antes de aplicarlo; no apliques el YAML directamente con esos marcadores. Los Secrets y ConfigMaps de conexión se preparan una vez en el clúster según `GUIA_SAAS.md`; Actions solo genera el ConfigMap `tableu-release` después de un despliegue correcto. Se conservan los nombres de los recursos y el PVC: no borres ni recrees los entornos ya desplegados.
 
-`devel`: pruebas frontend/backend en paralelo → build de imágenes y prueba de contenedores → Deploy K8s to devel. `main`: solo Deploy K8s to prod con las imágenes del último despliegue correcto de `devel`. Los pull requests ejecutan pruebas sin construir imágenes ni desplegar. Dominio y Cloudflare se verifican aparte.
+`devel`: pruebas frontend/backend en paralelo → build de imágenes y prueba de contenedores → Deploy K8s to devel. `main`: solo Deploy K8s to prod con las imágenes del último despliegue correcto de `devel`. Abrir o actualizar un pull request no ejecuta este workflow. Un push o merge a `devel` ejecuta su flujo completo; un push o merge a `main` ejecuta solo el despliegue de producción. También se puede iniciar manualmente para cualquiera de esas dos ramas. Dominio y Cloudflare se verifican aparte.
 
 ## 1. Preparar el runner de TABLEU en eye
 
@@ -79,45 +79,19 @@ test -r /home/kinasis-eye/.kube/kinasis/production.yaml && echo 'Acceso de produ
 
 El script comprueba los contextos y las APIs `https://192.168.50.123:6443` y `https://192.168.50.128:6443`, respectivamente. Si faltan los accesos, completa la preparación de kubectl de `kinasis-infra`; instalar el runner no crea credenciales de Kubernetes. Eye necesita `git`, `curl`, `python3`, salida HTTPS y acceso LAN a ambas APIs. No necesitas instalar Docker en eye.
 
-El runner utiliza los permisos locales de `kinasis-eye`. Este workflow ejecuta las pruebas de pull requests en máquinas de GitHub y despliega desde `devel` o `main`. En un repositorio público, no ejecutes workflows de contribuciones externas en el runner de eye; otro workflow modificado puede solicitar sus etiquetas.
+El runner utiliza los permisos locales de `kinasis-eye`. Este workflow ejecuta las pruebas de `devel` en máquinas de GitHub y despliega desde `devel` o `main`. Los eventos de pull request no lo activan. En un repositorio público, no ejecutes workflows de contribuciones externas en el runner de eye; otro workflow modificado puede solicitar sus etiquetas.
 
-## 2. Configurar tres secrets por entorno
+## 2. Preparar configuración y secretos en los clústeres
 
-En [Settings → Environments](https://github.com/KillahBlitz/TABLEU/settings/environments), crea **`tableu-dev`** y **`tableu`**. Los nombres de los Environments no son `devel` y `main`. En cada uno añade estos **Environment secrets**, no Variables:
+Sigue primero [GUIA_SAAS.md](GUIA_SAAS.md). La conexión MongoDB se divide entre `tableu-mongodb` (ConfigMap de host, puerto, base de autenticación y conexión directa) y `tableu-mongodb-auth` (Secret con `MONGO_USERNAME` y `MONGO_PASSWORD`). El backend construye la URI con esos campos y codifica las credenciales. Mercado Pago usa `tableu-payments` y `tableu-payments-auth`; el correo usa `tableu-mail` y `tableu-mail-auth`. Los ConfigMaps no almacenan credenciales. `MONGO_DB=tableu_db` se declara explícitamente en el backend de cada `deployment.yaml`.
 
-| Secret | Valor |
-| --- | --- |
-| `MONGO_URI` | URI del MongoDB correspondiente al entorno, con permiso de lectura/escritura sobre `tableu_db`. El nombre es `MONGO_URI`, a diferencia de Cleo. |
-| `JWT_SECRET` | Clave aleatoria de al menos 32 caracteres; distinta para cada entorno. |
-| `DEFAULT_ADMIN_PASSWORD` | Contraseña inicial de al menos 12 caracteres para la cuenta superAdmin de TABLEU; distinta para cada entorno. |
+El Secret existente `tableu-runtime` conserva `JWT_SECRET` y `DEFAULT_ADMIN_PASSWORD`. El script de preparación mantiene esos valores; no los rota. La contraseña inicial solo se usa si falta la cuenta predeterminada. Los namespaces y los GitHub Environments siguen siendo `tableu-dev` y `tableu`.
 
-Si reutilizas el usuario administrativo de tu infraestructura, la URI tiene esta forma:
-
-```text
-mongodb://kinasis_admin:CONTRASENA_DEL_ENTORNO@mongodb.data-services.svc.cluster.local:27017/tableu_db?authSource=admin&directConnection=true
-```
-
-Sustituye la contraseña por la de **ese clúster** y aplica codificación URL si contiene caracteres especiales, por ejemplo `@` → `%40`. Guarda solo la URI, sin `MONGO_URI=`, comillas ni saltos de línea.
-
-**`authSource` indica dónde se creó el usuario MongoDB, no dónde guarda datos TABLEU.** `kinasis_admin` autentica en `admin`; un usuario creado dentro de `tableu_db` usaría `authSource=tableu_db`. La aplicación selecciona siempre `tableu_db` mediante `MONGO_DB`, configurado en los manifiestos. Ambos clústeres tienen su propio MongoDB, por eso el hostname y el nombre de la base coinciden sin compartir datos.
-
-Para generar `JWT_SECRET`, ejecuta una vez por entorno y guarda cada resultado:
-
-```sh
-openssl rand -hex 32
-```
-
-Genera otra contraseña independiente para `DEFAULT_ADMIN_PASSWORD`, por ejemplo:
-
-```sh
-openssl rand -hex 24
-```
-
-Conserva esos valores. Cambiar `JWT_SECRET` invalida los tokens de sesión anteriores. `DEFAULT_ADMIN_PASSWORD` se usa solo para crear la cuenta predeterminada si está ausente: actualizarlo después no cambia las contraseñas ya guardadas en MongoDB.
+**Actions ya no recibe credenciales de la base ni de la aplicación desde GitHub.** Comprueba los nombres de las claves de los Secrets existentes en Kubernetes y despliega las imágenes. Completa esta preparación antes del primer push de la versión SaaS; puedes retirar los antiguos Secrets de GitHub después de verificar ambos entornos.
 
 ### Primer acceso
 
-Al iniciar en una base vacía, TABLEU crea únicamente `jacobo.monroy@tableu.io` con rol `superAdmin` y la contraseña `DEFAULT_ADMIN_PASSWORD` de ese entorno. Una cuenta existente conserva su contraseña. La migración de áreas retira las otras dos cuentas predeterminadas antiguas; consulta [áreas de trabajo y permisos](README.md#áreas-de-trabajo-y-permisos). La pantalla de registro crea usuarios con rol `developer`; el superAdmin les asigna acceso a las áreas.
+Al iniciar en una base vacía, TABLEU crea únicamente `jacobo.monroy@tableu.io` con rol `superAdmin` y la contraseña `DEFAULT_ADMIN_PASSWORD` de ese entorno. Una cuenta existente conserva su contraseña. La migración de áreas retira las otras dos cuentas predeterminadas antiguas; consulta [áreas de trabajo y permisos](README.md#áreas-de-trabajo-y-permisos). La incorporación de miembros gratuitos requiere una invitación válida a un espacio. La compra de un espacio crea una cuenta Owner; los permisos de administración se asignan por espacio.
 
 ## 3. Crear los túneles y dominios
 
@@ -210,7 +184,7 @@ Abre `https://tableu-dev.kinasisdev.com`, entra con `jacobo.monroy@tableu.io` y 
 
 ## 6. Publicar producción
 
-Primero completa un despliegue de `devel` con el nuevo workflow; las versiones desplegadas con el workflow anterior no tienen todavía el registro `tableu-release`. Después de validar preproducción y configurar los secrets y el túnel de `tableu`, promueve el mismo contenido:
+Primero completa un despliegue de `devel` con el nuevo workflow; las versiones desplegadas con el workflow anterior no tienen todavía el registro `tableu-release`. Después de validar preproducción y preparar los ConfigMaps, Secrets y el túnel de `tableu`, promueve el mismo contenido:
 
 ```sh
 git switch main
@@ -252,7 +226,7 @@ Para producción sustituye `preproduction` por `production` y `tableu-dev` por `
 | Síntoma | Qué revisar |
 | --- | --- |
 | Job esperando runner | Instancia registrada en TABLEU, Idle y etiqueta `kinasis-deploy`. El runner del repositorio Cleo no atiende TABLEU. |
-| Falta MONGO_URI | Secret con ese nombre exacto en `tableu-dev` o `tableu`, dentro de Environment secrets. |
+| Falta configuración MongoDB | ConfigMap `tableu-mongodb` y Secret `tableu-mongodb-auth` del namespace; consulta `GUIA_SAAS.md`. |
 | MongoDB código 18 | Contraseña del clúster correcto y `authSource`. Con `kinasis_admin`, corresponde `admin`. |
 | MongoDB código 13 | Permiso para leer/escribir `tableu_db`. |
 | CrashLoopBackOff | Logs del backend: URI, clave JWT y contraseña inicial. El arranque falla de forma explícita si falta configuración. |
@@ -279,7 +253,7 @@ Usa Node 24. Copia `backend/.env.example` a `backend/.env`, configura MongoDB lo
 
 `docker compose up --build -d` sigue disponible como alternativa local: frontend en `3030`, backend en `3031` y adjuntos en un volumen Docker. No es el mecanismo utilizado por Actions para K3s.
 
-Las nuevas pruebas se ejecutan contra un MongoDB desechable local con `TEST_MONGO_URI=mongodb://127.0.0.1:PUERTO node backend/test_deployment.js`. Crean y eliminan una base de nombre aleatorio y no leen el `.env` para elegir su base. Los scripts antiguos `test_*.js` distintos de esta prueba tienen valores y credenciales de ejemplo; no los uses contra los entornos reales.
+Las nuevas pruebas se ejecutan contra un MongoDB desechable local con `TEST_MONGO_URI=mongodb://127.0.0.1:PUERTO npm run test:integration --prefix backend`. Crean y eliminan una base de nombre aleatorio y no leen el `.env` para elegir su base. La suite incluye `test_deployment.js`, `test_workspaces.js`, `test_saas.js` y `test_billing.js`; este último simula el proveedor de pagos. Los demás scripts antiguos `test_*.js` no forman parte de la suite y pueden contener valores de ejemplo; no los uses contra los entornos reales.
 
 ## Validación de esta adaptación
 

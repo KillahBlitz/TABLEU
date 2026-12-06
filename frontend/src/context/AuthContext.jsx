@@ -1,107 +1,114 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { authService } from '../services/authService';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from "react";
+import { authService } from "../services/authService";
+import { disconnectSitemapSocket } from "../services/sitemapSocket";
 
 const AuthContext = createContext(null);
-
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
-  const [token, setToken] = useState(localStorage.getItem('tableu_token') || null);
   const [loading, setLoading] = useState(true);
+  const refreshIdentity = useCallback(async () => {
+    const data = await authService.getMe();
+    setUser(data.user);
+    return data.user;
+  }, []);
 
   useEffect(() => {
     let alive = true;
-    const initAuth = async () => {
-      if (token) {
-        try {
-          const data = await authService.getMe();
-          if (alive) setUser(data.user);
-        } catch (error) {
-          if (alive) {
-            localStorage.removeItem('tableu_token');
-            setToken(null);
-            setUser(null);
-          }
-        }
-      }
-      if (alive) setLoading(false);
-    };
-    initAuth();
-    return () => { alive = false; };
-  }, [token]);
-
-  useEffect(() => {
-    if (!token) return;
-    let alive = true;
-    const refreshIdentity = async () => {
-      try {
-        const data = await authService.getMe();
+    // Remove tokens left by the previous application version.
+    localStorage.removeItem("tableu_token");
+    authService
+      .getMe()
+      .then((data) => {
         if (alive) setUser(data.user);
-      } catch (error) {
-        if (alive && error.status === 401) {
-          localStorage.removeItem('tableu_token');
-          setToken(null);
-          setUser(null);
-        }
-      }
+      })
+      .catch(() => {
+        if (alive) setUser(null);
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    const expired = () => {
+      setUser(null);
+      disconnectSitemapSocket();
     };
-    const timer = setInterval(refreshIdentity, 30000);
-    window.addEventListener('focus', refreshIdentity);
-    window.addEventListener('tableu:workspace-changed', refreshIdentity);
+    window.addEventListener("tableu:session-ended", expired);
+    return () => {
+      alive = false;
+      window.removeEventListener("tableu:session-ended", expired);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!user?._id) return;
+    let alive = true;
+    const refresh = () =>
+      authService
+        .getMe()
+        .then((data) => {
+          if (alive) setUser(data.user);
+        })
+        .catch((error) => {
+          if (alive && error.status === 401) setUser(null);
+        });
+    const timer = setInterval(refresh, 60000);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("tableu:workspace-changed", refresh);
     return () => {
       alive = false;
       clearInterval(timer);
-      window.removeEventListener('focus', refreshIdentity);
-      window.removeEventListener('tableu:workspace-changed', refreshIdentity);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("tableu:workspace-changed", refresh);
     };
-  }, [token]);
+  }, [user?._id]);
 
-  const login = async (email, password) => {
-    const data = await authService.login({ email, password });
-    localStorage.setItem('tableu_token', data.token);
-    setToken(data.token);
+  const authenticate = async (operation) => {
+    const data = await operation;
     setUser(data.user);
     return data.user;
   };
-
-  const register = async (name, email, password) => {
-    const data = await authService.register({ name, email, password });
-    localStorage.setItem('tableu_token', data.token);
-    setToken(data.token);
-    setUser(data.user);
-    return data.user;
-  };
-
-  const logout = () => {
-    localStorage.removeItem('tableu_token');
-    setToken(null);
+  const login = (email, password) =>
+    authenticate(authService.login({ email, password }));
+  const register = (name, email, password, invitationCode) =>
+    authenticate(
+      authService.register({ name, email, password, invitationCode }),
+    );
+  const registerOwner = (name, email, password) =>
+    authenticate(authService.registerOwner({ name, email, password }));
+  const becomeOwner = () => authenticate(authService.becomeOwner());
+  const logout = async () => {
+    await authService.logout();
+    disconnectSitemapSocket();
     setUser(null);
   };
-
-  const isSuperAdmin = user?.role === 'superAdmin';
-  const isAdmin = isSuperAdmin || user?.role === 'admin';
-
+  const isSuperAdmin = user?.role === "superAdmin";
+  const isOwner = user?.role === "owner";
   return (
     <AuthContext.Provider
       value={{
         user,
-        token,
         loading,
         login,
         register,
+        registerOwner,
+        becomeOwner,
         logout,
-        isAdmin,
-        isSuperAdmin
+        refreshIdentity,
+        isOwner,
+        isSuperAdmin,
       }}
     >
       {children}
     </AuthContext.Provider>
   );
 };
-
 export const useAuth = () => {
   const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error('useAuth must be used within an AuthProvider');
-  }
+  if (!context) throw new Error("useAuth must be used within an AuthProvider");
   return context;
 };

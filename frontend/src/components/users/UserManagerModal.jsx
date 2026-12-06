@@ -30,7 +30,7 @@ export const UserManagerModal = ({ isOpen, onClose, onUsersUpdated }) => {
   }, [isOpen]);
 
   const handleDeleteDeveloper = async (user) => {
-    if (!window.confirm(`¿Estás seguro de eliminar la cuenta del desarrollador "${user.name}" (${user.email})? Sus tareas asignadas quedarán sin asignar.`)) {
+    if (!window.confirm(`¿Estás seguro de eliminar la cuenta del miembro "${user.name}" (${user.email})? Sus tareas asignadas quedarán sin asignar.`)) {
       return;
     }
 
@@ -39,7 +39,7 @@ export const UserManagerModal = ({ isOpen, onClose, onUsersUpdated }) => {
       await fetchUsers();
       if (onUsersUpdated) onUsersUpdated();
     } catch (err) {
-      alert(err.message || 'Error al eliminar el desarrollador');
+      alert(err.message || 'Error al eliminar el miembro');
     }
   };
 
@@ -51,7 +51,7 @@ export const UserManagerModal = ({ isOpen, onClose, onUsersUpdated }) => {
         <div className="modal-header">
           <div className="modal-title">
             <Users size={20} color="var(--accent-todo)" />
-            <span>Gestión del Equipo y Desarrolladores</span>
+            <span>Gestión del Equipo y Miembros</span>
           </div>
           <button className="btn-icon" onClick={onClose}>
             <X size={18} />
@@ -61,7 +61,7 @@ export const UserManagerModal = ({ isOpen, onClose, onUsersUpdated }) => {
         {error && <div className="auth-error" style={{ marginBottom: '16px' }}>{error}</div>}
 
         <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', marginBottom: '16px' }}>
-          Puedes consultar el equipo y eliminar cuentas de desarrolladores. Super Admin también puede cambiar los roles; los permisos de áreas se configuran en Administrar áreas.
+          Puedes consultar el equipo y eliminar cuentas de miembros. Super Admin también puede cambiar los roles; los permisos de áreas se configuran en Administrar áreas.
         </p>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: '380px', overflowY: 'auto' }}>
@@ -94,7 +94,7 @@ export const UserManagerModal = ({ isOpen, onClose, onUsersUpdated }) => {
                   <div>
                     <div style={{ fontWeight: 600, fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
                       <span>{u.name}</span>
-                      <RoleBadge role={u.role} />
+                      <RoleBadge role={u.effectiveRole || u.role} />
                     </div>
                     <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>{u.email}</div>
                   </div>
@@ -109,15 +109,15 @@ export const UserManagerModal = ({ isOpen, onClose, onUsersUpdated }) => {
                         onUsersUpdated?.();
                       } catch (err) { setError(err.message); }
                     }}>
-                    <option value="developer">Desarrollador</option>
-                    <option value="admin">Admin</option>
+                    <option value="member">Miembro</option>
+                    <option value="owner">Owner</option>
                     <option value="superAdmin">Super Admin</option>
                   </select>}
-                  {u.role === 'developer' ? (
+                  {isSuperAdmin && ['member', 'developer'].includes(u.role) ? (
                     <button
                       className="btn btn-danger btn-sm"
                       onClick={() => handleDeleteDeveloper(u)}
-                      title="Eliminar cuenta de desarrollador"
+                      title="Eliminar cuenta de miembro"
                     >
                       <Trash2 size={13} />
                       <span>Eliminar</span>

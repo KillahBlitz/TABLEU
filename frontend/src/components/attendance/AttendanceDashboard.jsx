@@ -540,7 +540,7 @@ export const AttendanceDashboard = () => {
                       </div>
                     </td>
                     <td>
-                      <RoleBadge role={user.role} />
+                      <RoleBadge role={user.effectiveRole || user.role} />
                     </td>
                     <td>
                       <JobRoleBadge jobRole={user.jobRole} />
@@ -656,7 +656,7 @@ export const AttendanceDashboard = () => {
               <div className="covered-metric-value">
                 {summary.usersGoalMetCount || 0} / {summary.totalUsers || 0}
               </div>
-              <div className="covered-metric-sub">Desarrolladores al 100%+</div>
+              <div className="covered-metric-sub">Miembros al 100%+</div>
             </div>
           </div>
 
@@ -664,7 +664,7 @@ export const AttendanceDashboard = () => {
             <div className="attendance-table-header">
               <h3>
                 <Users size={18} color="var(--accent-todo)" />
-                Detalle de Horas por Desarrollador
+                Detalle de Horas por Miembro
               </h3>
             </div>
 
@@ -675,7 +675,7 @@ export const AttendanceDashboard = () => {
               </div>
             ) : usersCovered.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '36px', color: 'var(--text-muted)' }}>
-                No hay desarrolladores registrados.
+                No hay miembros registrados.
               </div>
             ) : (
               <div style={{ overflowX: 'auto' }}>

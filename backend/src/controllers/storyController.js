@@ -1,5 +1,7 @@
+import { isWorkspaceAdmin } from '../middlewares/roleMiddleware.js';
 import { uploadDir } from '../config/storage.js';
 import { workspaceFilter } from '../middlewares/workspaceMiddleware.js';
+import { setFileResponseHeaders } from '../services/fileResponse.js';
 import Story from '../models/Story.js';
 import fs from 'fs';
 import path from 'path';
@@ -117,7 +119,7 @@ export const updateStory = async (req, res) => {
       return res.status(404).json({ message: 'Story not found' });
     }
 
-    const isAdmin = req.user && ['superAdmin', 'admin'].includes(req.user.role);
+    const isAdmin = isWorkspaceAdmin(req);
 
     if (isAdmin) {
       const adminFields = [
@@ -301,7 +303,7 @@ export const getAttachmentFile = async (req, res) => {
       return res.status(404).json({ message: 'File not found on disk' });
     }
 
-    res.setHeader('Content-Type', attachment.mimetype || 'application/octet-stream');
+    setFileResponseHeaders(res, attachment.originalName || attachment.filename);
     return res.sendFile(filePath);
   } catch (error) {
     return res.status(500).json({ message: error.message });
@@ -326,6 +328,7 @@ export const downloadAttachment = async (req, res) => {
       return res.status(404).json({ message: 'File not found on disk' });
     }
 
+    setFileResponseHeaders(res, attachment.originalName || attachment.filename, { download: true });
     return res.download(filePath, attachment.originalName);
   } catch (error) {
     return res.status(500).json({ message: error.message });

@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useAuth } from './AuthContext';
 import api, { setActiveWorkspace } from '../services/api';
+import { workspacePermissions } from '../services/workspaceAccess';
 import { disconnectSitemapSocket } from '../services/sitemapSocket';
 
 const WorkspaceContext = createContext(null);
@@ -32,7 +33,8 @@ export const WorkspaceProvider = ({ children }) => {
       setWorkspaces(data);
       const preferred = selected.current || localStorage.getItem(`tableu_workspace_${userId}`);
       const available = data.filter(workspace => !workspace.deleting);
-      selectWorkspace(available.some(workspace => workspace._id === preferred) ? preferred : available[0]?._id || '');
+      const firstReady = available.find(workspace => workspace.available !== false) || available[0];
+      selectWorkspace(available.some(workspace => workspace._id === preferred) ? preferred : firstReady?._id || '');
       setError('');
       setLoadedFor(userId);
       return data;
@@ -69,7 +71,8 @@ export const WorkspaceProvider = ({ children }) => {
   }, [refresh]);
 
   const activeWorkspace = loadedFor === userId ? workspaces.find(workspace => workspace._id === activeId && !workspace.deleting) : null;
-  return <WorkspaceContext.Provider value={{ workspaces, activeWorkspace, selectWorkspace, refresh, error, loading: Boolean(userId && loadedFor !== userId) }}>
+  const { effectiveRole, isWorkspaceAdmin, canManageWorkspace } = workspacePermissions(user, activeWorkspace);
+  return <WorkspaceContext.Provider value={{ workspaces, activeWorkspace, selectWorkspace, refresh, error, effectiveRole, isWorkspaceAdmin, isAdmin: isWorkspaceAdmin, canManageWorkspace, loading: Boolean(userId && loadedFor !== userId) }}>
     {children}
   </WorkspaceContext.Provider>;
 };

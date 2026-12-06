@@ -1,6 +1,6 @@
+import { useWorkspace } from '../../context/WorkspaceContext';
 import { PrivateImage } from '../common/PrivateImage';
 import React, { useState, useEffect, useRef } from 'react';
-import { useAuth } from '../../context/AuthContext';
 import { boardService } from '../../services/boardService';
 import { CATEGORY_OPTIONS, CATEGORY_CONFIG } from '../common/CategoryConfig';
 import {
@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 
 export const StoryModal = ({ isOpen, story, epics = [], sprints = [], users = [], onClose, onStoryUpdated, onStoryDeleted }) => {
-  const { isAdmin } = useAuth();
+  const { isWorkspaceAdmin: isAdmin } = useWorkspace();
   const fileInputRef = useRef(null);
 
   const [formData, setFormData] = useState({
@@ -294,7 +294,7 @@ export const StoryModal = ({ isOpen, story, epics = [], sprints = [], users = []
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
               <div className="form-group">
-                <label className="form-label">Desarrollador Asignado</label>
+                <label className="form-label">Miembro Asignado</label>
                 <select
                   className="select-field"
                   value={formData.assignedTo}

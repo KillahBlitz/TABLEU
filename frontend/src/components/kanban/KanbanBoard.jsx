@@ -1,5 +1,5 @@
+import { useWorkspace } from '../../context/WorkspaceContext';
 import React, { useState, useEffect } from 'react';
-import { useAuth } from '../../context/AuthContext';
 import { boardService } from '../../services/boardService';
 import { epicService } from '../../services/epicService';
 import { sprintService } from '../../services/sprintService';
@@ -13,7 +13,7 @@ import { UserManagerModal } from '../users/UserManagerModal';
 import { Plus, Layers, Calendar, Users, AlertCircle, Play } from 'lucide-react';
 
 export const KanbanBoard = () => {
-  const { isAdmin } = useAuth();
+  const { isWorkspaceAdmin: isAdmin } = useWorkspace();
 
   const [stories, setStories] = useState([]);
   const [epics, setEpics] = useState([]);

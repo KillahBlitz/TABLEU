@@ -1,36 +1,50 @@
-import jwt from 'jsonwebtoken';
+import { readCookie, verifySessionToken } from './services/authSession.js';
 import mongoose from 'mongoose';
 import User from './models/User.js';
 import Workspace from './models/Workspace.js';
 import Sitemap from './models/Sitemap.js';
-import { canAccessWorkspace } from './middlewares/workspaceMiddleware.js';
+import { canAccessWorkspace, effectiveWorkspaceRole } from './middlewares/workspaceMiddleware.js';
 import { workspaceRoom } from './controllers/workspaceController.js';
 
 export const configureWorkspaceSockets = io => {
   io.use(async (socket, next) => {
     try {
-      const { token, workspaceId } = socket.handshake.auth || {};
-      if (!mongoose.isObjectIdOrHexString(workspaceId)) throw new Error('Área de trabajo requerida');
-      const decoded = jwt.verify(token, process.env.JWT_SECRET || 'tableu_super_secret_jwt_key_2026');
-      const user = await User.findById(decoded.id);
+      const { workspaceId } = socket.handshake.auth || {};
+      const token = readCookie(socket.handshake.headers.cookie, 'tableu_access');
+      if (!mongoose.isObjectIdOrHexString(workspaceId)) throw Object.assign(new Error('Área de trabajo requerida'), { code: 'WORKSPACE_ACCESS_DENIED' });
+      const { user, session, claims } = await verifySessionToken(token);
+      socket.accessToken = token;
+      socket.authSession = session;
+      socket.accessExpiresAt = claims.exp * 1000;
       const workspace = await Workspace.findById(workspaceId);
-      if (!canAccessWorkspace(user, workspace)) throw new Error('Sin acceso');
+      if (!canAccessWorkspace(user, workspace)) throw Object.assign(new Error('Sin acceso'), { code: 'WORKSPACE_ACCESS_DENIED' });
       socket.user = user;
       socket.workspace = workspace;
       next();
-    } catch (_) { next(new Error('No tienes acceso a esta área de trabajo.')); }
+    } catch (error) {
+      const denied = new Error('No tienes acceso a esta área de trabajo.');
+      denied.data = { code: error.code === 'WORKSPACE_ACCESS_DENIED' ? 'WORKSPACE_ACCESS_DENIED' : 'SESSION_EXPIRED' };
+      next(denied);
+    }
   });
 
   io.on('connection', (socket) => {
     const room = workspaceRoom(socket.workspace._id);
     socket.join(room);
     socket.join(`user:${socket.user._id}`);
+    socket.join(`session:${socket.authSession._id}`);
+    const entitlementExpiresAt = socket.user.role === 'superAdmin' || socket.workspace.accessType === 'free' ? Infinity : Math.max(new Date(socket.workspace.paidUntil || 0).getTime(), new Date(socket.workspace.trialUntil || 0).getTime());
+    const expiry = setTimeout(() => {
+      socket.emit(socket.accessExpiresAt <= entitlementExpiresAt ? 'session:expired' : 'workspace:changed');
+      socket.disconnect(true);
+    }, Math.max(1, Math.min(socket.accessExpiresAt, entitlementExpiresAt) - Date.now()));
+    expiry.unref();
+    socket.once('disconnect', () => clearTimeout(expiry));
     const filter = { workspaceId: socket.workspace._id, key: 'main' };
 
     socket.use(async ([event, data], next) => {
       try {
-        const decoded = jwt.verify(socket.handshake.auth.token, process.env.JWT_SECRET || 'tableu_super_secret_jwt_key_2026');
-        const user = await User.findById(decoded.id);
+        const { user } = await verifySessionToken(socket.accessToken);
         const workspace = await Workspace.findById(socket.workspace._id);
         if (!canAccessWorkspace(user, workspace)) {
           socket.emit('workspace:changed');
@@ -39,15 +53,16 @@ export const configureWorkspaceSockets = io => {
         }
         if (event !== 'sitemap:clear' && (!data || typeof data !== 'object')) return;
         socket.user = user;
-        if (event !== 'sitemap:cursor' && !['superAdmin', 'admin'].includes(user.role)) {
+        socket.workspace = workspace;
+        if (event !== 'sitemap:cursor' && !['superAdmin', 'owner', 'admin'].includes(effectiveWorkspaceRole(user, workspace))) {
           socket.emit('sitemap:error', { code: 'UNAUTHORIZED', message: 'Admin role required' });
           return;
         }
         next();
-      } catch (_) { socket.disconnect(true); }
+      } catch (_) { socket.emit('session:expired'); socket.disconnect(true); }
     });
 
-    const isAdmin = () => ['superAdmin', 'admin'].includes(socket.user?.role);
+    const isAdmin = () => ['superAdmin', 'owner', 'admin'].includes(effectiveWorkspaceRole(socket.user, socket.workspace));
 
     socket.on('sitemap:cursor', (data) => {
       socket.to(room).emit('sitemap:cursor', { ...data, socketId: socket.id });

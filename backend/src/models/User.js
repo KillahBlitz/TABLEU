@@ -21,12 +21,14 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ['superAdmin', 'admin', 'developer'],
-      default: 'developer'
+      enum: ['superAdmin', 'owner', 'member', 'admin', 'developer'],
+      default: 'member'
     },
+    tokenVersion: { type: Number, default: 0, select: false },
+    disabled: { type: Boolean, default: false },
     jobRole: {
       type: String,
-      default: 'devRH'
+      default: 'member'
     },
     requiredHours: {
       type: Number,
@@ -59,6 +61,7 @@ userSchema.methods.matchPassword = async function (enteredPassword) {
 userSchema.methods.toJSON = function () {
   const user = this.toObject();
   delete user.password;
+  delete user.tokenVersion;
   return user;
 };
 

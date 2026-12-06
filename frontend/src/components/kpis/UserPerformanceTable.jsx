@@ -49,7 +49,7 @@ export const UserPerformanceTable = ({ usersKpi = [], onUserDeleted }) => {
   };
 
   const handleDelete = async (user) => {
-    if (!window.confirm(`¿Eliminar la cuenta del desarrollador "${user.userName}" (${user.email})? Sus historias asignadas quedarán sin asignar.`)) {
+    if (!window.confirm(`¿Eliminar la cuenta del miembro "${user.userName}" (${user.email})? Sus historias asignadas quedarán sin asignar.`)) {
       return;
     }
 
@@ -57,7 +57,7 @@ export const UserPerformanceTable = ({ usersKpi = [], onUserDeleted }) => {
       await authService.deleteUser(user.userId);
       if (onUserDeleted) onUserDeleted();
     } catch (error) {
-      alert(error.message || 'Error al eliminar el desarrollador');
+      alert(error.message || 'Error al eliminar el miembro');
     }
   };
 
@@ -68,7 +68,7 @@ export const UserPerformanceTable = ({ usersKpi = [], onUserDeleted }) => {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', marginBottom: '20px' }}>
         <h3 className="kpi-section-title" style={{ margin: 0 }}>
           <BarChart3 size={20} color="var(--accent-todo)" />
-          Rendimiento & Histogramas por Desarrollador
+          Rendimiento & Histogramas por Miembro
         </h3>
 
         <div style={{ display: 'flex', alignItems: 'center', background: 'var(--bg-surface)', padding: '3px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
@@ -95,7 +95,7 @@ export const UserPerformanceTable = ({ usersKpi = [], onUserDeleted }) => {
 
       {usersKpi.length === 0 ? (
         <p style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '24px' }}>
-          No hay desarrolladores registrados en este ciclo.
+          No hay miembros registrados en este ciclo.
         </p>
       ) : viewMode === 'histograms' ? (
         <div className="dev-histogram-grid">
@@ -131,7 +131,7 @@ export const UserPerformanceTable = ({ usersKpi = [], onUserDeleted }) => {
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                    <RoleBadge role={user.role} />
+                    <RoleBadge role={user.effectiveRole || user.role} />
 
                     <div className="job-role-select-wrapper">
                       <select
@@ -152,11 +152,11 @@ export const UserPerformanceTable = ({ usersKpi = [], onUserDeleted }) => {
                       )}
                     </div>
 
-                    {user.role === 'developer' ? (
+                    {['member', 'developer'].includes(user.effectiveRole || user.role) ? (
                       <button
                         className="btn-icon"
                         onClick={() => handleDelete(user)}
-                        title="Eliminar cuenta de desarrollador"
+                        title="Eliminar cuenta de miembro"
                       >
                         <Trash2 size={13} color="var(--accent-blocked)" />
                       </button>
@@ -319,7 +319,7 @@ export const UserPerformanceTable = ({ usersKpi = [], onUserDeleted }) => {
           <table className="kpi-table">
             <thead>
               <tr>
-                <th>Desarrollador</th>
+                <th>Miembro</th>
                 <th>Rol Sistema</th>
                 <th>Asignar Rol (Catálogo)</th>
                 <th>Tareas (Listo/Total)</th>
@@ -351,7 +351,7 @@ export const UserPerformanceTable = ({ usersKpi = [], onUserDeleted }) => {
                       </div>
                     </td>
                     <td>
-                      <RoleBadge role={user.role} />
+                      <RoleBadge role={user.effectiveRole || user.role} />
                     </td>
                     <td>
                       <div className="job-role-select-wrapper">
@@ -438,11 +438,11 @@ export const UserPerformanceTable = ({ usersKpi = [], onUserDeleted }) => {
                       )}
                     </td>
                     <td>
-                      {user.role === 'developer' ? (
+                      {['member', 'developer'].includes(user.effectiveRole || user.role) ? (
                         <button
                           className="btn btn-danger btn-sm"
                           onClick={() => handleDelete(user)}
-                          title="Eliminar cuenta de desarrollador"
+                          title="Eliminar cuenta de miembro"
                         >
                           <Trash2 size={13} />
                           <span>Eliminar</span>

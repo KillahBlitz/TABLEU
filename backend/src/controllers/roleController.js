@@ -1,56 +1,42 @@
 import Role from '../models/Role.js';
-
-export const getRoles = async (_req, res) => {
+const scope = req => ({ $or: [{ workspaceId: req.workspace._id }, { workspaceId: null }] });
+export const getRoles = async (req, res, next) => {
   try {
-    const roles = await Role.find().sort({ createdAt: 1 });
-    return res.json(roles);
+    const roles = await Role.find(scope(req)).sort({ createdAt: 1 });
+    const byName = new Map();
+    for (const role of roles) if (!byName.has(role.name) || role.workspaceId) byName.set(role.name, role);
+    res.json([...byName.values()]);
+  } catch (error) { next(error); }
+};
+const values = (body, partial = false) => {
+  const result = {};
+  for (const [field, max] of [['name', 60], ['label', 80], ['description', 300], ['color', 7]]) {
+    if (body[field] === undefined && partial) continue;
+    const value = body[field] ?? (field === 'color' ? '#00E5FF' : field === 'label' ? body.name : '');
+    if (typeof value !== 'string' || value.length > max || ((field === 'name' || field === 'label') && !value.trim())) throw new Error('Campos de función no válidos.');
+    if (field === 'name' && !/^[A-Za-z0-9_-]+$/.test(value)) throw new Error('Usa letras, números, guiones o guiones bajos para el identificador.');
+    if (field === 'color' && !/^#[a-fA-F0-9]{6}$/.test(value)) throw new Error('Color no válido.');
+    result[field] = value.trim();
+  }
+  return result;
+};
+export const createRole = async (req, res, next) => {
+  try {
+    const data = values(req.body);
+    const role = await Role.create({ ...data, workspaceId: req.workspace._id });
+    res.status(201).json(role);
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    if (error.code === 11000) return res.status(409).json({ message: 'Esa función ya existe en este espacio.' });
+    if (error.name === 'Error') return res.status(400).json({ message: error.message }); next(error);
   }
 };
-
-export const createRole = async (req, res) => {
+export const updateRole = async (req, res, next) => {
   try {
-    const { name, label, color, description } = req.body;
-
-    if (!name) {
-      return res.status(400).json({ message: 'Role name is required' });
-    }
-
-    const existing = await Role.findOne({ name: name.trim() });
-    if (existing) {
-      return res.status(400).json({ message: 'Role already exists' });
-    }
-
-    const role = await Role.create({
-      name: name.trim(),
-      label: label ? label.trim() : name.trim(),
-      color: color || '#00E5FF',
-      description: description || ''
-    });
-
-    return res.status(201).json(role);
-  } catch (error) {
-    return res.status(500).json({ message: error.message });
-  }
-};
-
-export const updateRole = async (req, res) => {
-  try {
-    const { label, color, description } = req.body;
-    const role = await Role.findById(req.params.id);
-
-    if (!role) {
-      return res.status(404).json({ message: 'Role not found' });
-    }
-
-    if (label !== undefined) role.label = label;
-    if (color !== undefined) role.color = color;
-    if (description !== undefined) role.description = description;
-
-    await role.save();
-    return res.json(role);
-  } catch (error) {
-    return res.status(500).json({ message: error.message });
-  }
+    const role = await Role.findOne({ ...scope(req), _id: req.params.id });
+    if (!role) return res.status(404).json({ message: 'Función no encontrada.' });
+    const data = values(req.body, true); delete data.name;
+    const updated = await Role.findOneAndUpdate({ workspaceId: req.workspace._id, name: role.name },
+      { $set: { label: role.label, color: role.color, description: role.description, ...data } }, { upsert: true, new: true, runValidators: true });
+    res.json(updated);
+  } catch (error) { if (error.name === 'Error') return res.status(400).json({ message: error.message }); next(error); }
 };

@@ -1,104 +1,109 @@
-import React from 'react';
-import { NavLink, useNavigate } from 'react-router-dom';
-import { useAuth } from '../../context/AuthContext';
-import { RoleBadge } from './RoleBadge';
-import { Kanban, ListTodo, BarChart3, LogOut, Layers, ClipboardCheck, Network } from 'lucide-react';
+import React, { useState } from "react";
+import { NavLink, useNavigate, useLocation } from "react-router-dom";
+import { useAuth } from "../../context/AuthContext";
+import { useWorkspace } from "../../context/WorkspaceContext";
+import { RoleBadge } from "./RoleBadge";
+import { Brand } from "./Brand";
+import {
+  Kanban,
+  ListTodo,
+  BarChart3,
+  LogOut,
+  Layers,
+  ClipboardCheck,
+  Network,
+  ShieldCheck,
+} from "lucide-react";
 
 export const Navbar = () => {
-  const { user, logout, isAdmin } = useAuth();
+  const { user, logout, isOwner, isSuperAdmin } = useAuth();
+  const { isWorkspaceAdmin, effectiveRole } = useWorkspace();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
-
-  const handleLogout = () => {
-    logout();
-    navigate('/login');
+  const location = useLocation();
+  const handleLogout = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await logout();
+      navigate("/");
+    } catch {
+      setError("No se pudo cerrar la sesión. Inténtalo de nuevo.");
+    } finally {
+      setBusy(false);
+    }
   };
-
-  const initials = user?.name
-    ? user.name
-        .split(' ')
-        .map((n) => n[0])
-        .join('')
-        .toUpperCase()
-        .slice(0, 2)
-    : 'U';
-
+  const initials =
+    user?.name
+      ?.split(" ")
+      .map((name) => name[0])
+      .join("")
+      .toUpperCase()
+      .slice(0, 2) || "U";
+  const links = [
+    ["/kanban", Kanban, "Tablero"],
+    ["/backlog", ListTodo, "Backlog"],
+    ["/sitemaps", Network, "Mapas"],
+  ];
+  if (isWorkspaceAdmin)
+    links.push(
+      ["/kpis", BarChart3, "Métricas"],
+      ["/attendance", ClipboardCheck, "Asistencias"],
+    );
+  if (isOwner || isSuperAdmin)
+    links.push(["/espacios", Layers, "Mis espacios"]);
+  if (isSuperAdmin) links.push(["/plataforma", ShieldCheck, "Plataforma"]);
   return (
-    <header className="navbar">
-      <div style={{ display: 'flex', alignItems: 'center', gap: '32px' }}>
-        <NavLink to="/kanban" className="nav-brand">
-          <div className="nav-logo-icon">
-            <Layers size={20} />
-          </div>
-          <span className="nav-title">TABLEU</span>
-        </NavLink>
-
-        <nav className="nav-links">
-          <NavLink
-            to="/kanban"
-            className={({ isActive }) => `nav-tab ${isActive ? 'active' : ''}`}
-          >
-            <Kanban size={16} />
-            <span>Tablero</span>
-          </NavLink>
-
-          <NavLink
-            to="/backlog"
-            className={({ isActive }) => `nav-tab ${isActive ? 'active' : ''}`}
-          >
-            <ListTodo size={16} />
-            <span>Backlog</span>
-          </NavLink>
-
-          <NavLink
-            to="/sitemaps"
-            className={({ isActive }) => `nav-tab ${isActive ? 'active' : ''}`}
-          >
-            <Network size={16} />
-            <span>SiteMaps</span>
-          </NavLink>
-
-          {isAdmin && (
+    <header className="navbar saas-navbar">
+      <div className="navbar-main">
+        <Brand to="/" compact />
+        <nav className="nav-links" aria-label="TABLEU">
+          {links.map(([path, Icon, label]) => (
             <NavLink
-              to="/kpis"
-              className={({ isActive }) => `nav-tab ${isActive ? 'active' : ''}`}
+              key={path}
+              to={path}
+              className={({ isActive }) =>
+                `nav-tab ${isActive ? "active" : ""}`
+              }
             >
-              <BarChart3 size={16} />
-              <span>KPIs & Métricas</span>
+              <Icon size={16} />
+              <span>{label}</span>
             </NavLink>
-          )}
-
-          {isAdmin && (
-            <NavLink
-              to="/attendance"
-              className={({ isActive }) => `nav-tab ${isActive ? 'active' : ''}`}
-            >
-              <ClipboardCheck size={16} />
-              <span>Asistencias</span>
-            </NavLink>
-          )}
+          ))}
         </nav>
       </div>
-
       <div className="nav-user-section">
         <div className="user-profile-badge">
           <div
             className="user-avatar"
-            style={{ backgroundColor: user?.avatarColor || '#00E5FF' }}
+            style={{ backgroundColor: user?.avatarColor || "#00E5FF" }}
           >
             {initials}
           </div>
           <span className="user-name">{user?.name}</span>
-          <RoleBadge role={user?.role} />
+          <RoleBadge
+            role={
+              ["/espacios", "/plataforma"].includes(location.pathname)
+                ? user?.role
+                : effectiveRole
+            }
+          />
         </div>
-
         <button
           onClick={handleLogout}
           className="btn-icon"
-          title="Cerrar sesión"
+          aria-label="Cerrar sesión"
+          disabled={busy}
         >
           <LogOut size={18} />
         </button>
       </div>
+      {error && (
+        <p className="navbar-error" role="alert">
+          {error}
+        </p>
+      )}
     </header>
   );
 };

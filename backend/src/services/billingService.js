@@ -1,0 +1,473 @@
+import { randomUUID } from 'node:crypto';
+import mongoose from 'mongoose';
+import Subscription from '../models/Subscription.js';
+import Coupon from '../models/Coupon.js';
+import Workspace from '../models/Workspace.js';
+import BillingWebhook from '../models/BillingWebhook.js';
+import { getIO } from '../socket.js';
+import { addMonths, assertPlan, BillingError, normalizeCouponCode, priceCents, quotePlan } from './billingPricing.js';
+import { assertPaymentsAvailable, createMercadoPagoClient, paymentConfiguration, validateCheckoutUrl } from './mercadoPago.js';
+
+const asDate = value => { const date = new Date(value); return Number.isFinite(date.getTime()) ? date : null; };
+const amountCents = value => Number.isFinite(Number(value)) ? Math.round(Number(value) * 100) : NaN;
+const notifyWorkspace = id => {
+  getIO()?.to(`workspace:${id}`).emit('workspace:changed');
+  getIO()?.in(`workspace:${id}`).disconnectSockets(true);
+};
+const snapshotCoupon = coupon => coupon ? { _id: coupon._id, code: coupon.code, kind: coupon.kind, value: coupon.value, durationMonths: coupon.durationMonths } : undefined;
+export function serializeCoupon(coupon) {
+  return { _id: coupon._id, code: coupon.code, kind: coupon.kind, value: coupon.value, maxUses: coupon.maxUses,
+    durationMonths: coupon.durationMonths, validFrom: coupon.validFrom, validUntil: coupon.validUntil,
+    active: coupon.active, usedCount: coupon.usedBy?.length || 0, reservedCount: coupon.reservations?.length || 0, createdAt: coupon.createdAt };
+}
+export async function serializeSubscription(subscription) {
+  const workspace = await Workspace.findById(subscription.workspaceId).select('name status accessType paidUntil trialUntil ownerId').lean();
+  return { _id: subscription._id, workspace, plan: subscription.plan, currency: subscription.currency,
+    status: subscription.status, paidCycles: subscription.paidCycles, paidUntil: subscription.paidUntil,
+    nextAmount: subscription.nextAmountCents / 100, nextPaymentAt: subscription.nextPaymentAt,
+    checkoutUrl: subscription.status === 'pending' ? subscription.checkoutUrl : undefined,
+    autoResumeAt: subscription.resumeAt, cancellationPending: subscription.desiredStatus === 'canceled' && subscription.status !== 'cancelled',
+    needsReview: Boolean(subscription.lastError), createdAt: subscription.createdAt };
+}
+const leaseLost = () => new BillingError('La operación fue reemplazada por otra actualización. Vuelve a consultar la suscripción.', 409, 'BILLING_LEASE_LOST');
+async function persistSubscription(subscription) {
+  const lease = subscription.$locals.billingLease;
+  if (!lease) throw leaseLost();
+  await lease.guard();
+  const plain = subscription.toObject({ depopulate: true });
+  const set = {}, unset = {};
+  for (const name of Object.keys(subscription.schema.paths)) {
+    if (name.includes('.') || ['_id', '__v', 'lockToken', 'lockUntil'].includes(name)) continue;
+    if (plain[name] === undefined) unset[name] = 1;
+    else set[name] = plain[name];
+  }
+  const updated = await Subscription.findOneAndUpdate({ _id: subscription._id, lockToken: lease.token,
+    lockUntil: { $gt: lease.now() }, __v: subscription.__v },
+    { $set: set, $unset: unset, $inc: { __v: 1 } }, { new: true, runValidators: true });
+  if (!updated) throw leaseLost();
+  subscription.set(updated.toObject());
+  return subscription;
+}
+async function mutateProvider(subscription, task) {
+  await subscription.$locals.billingLease.guard();
+  return task();
+}
+export function createBillingService({ client = createMercadoPagoClient(), now = () => new Date(), leaseMs = 180000 } = {}) {
+  async function getCoupon(code) {
+    const normalized = normalizeCouponCode(code);
+    if (!normalized) return null;
+    const coupon = await Coupon.findOne({ code: normalized, active: true, deletedAt: null });
+    const date = now();
+    if (!coupon || (coupon.validFrom && coupon.validFrom > date) || (coupon.validUntil && coupon.validUntil <= date) ||
+        coupon.usedBy.length + coupon.reservations.length >= coupon.maxUses) {
+      throw new BillingError('El cupón no está disponible, ha vencido o alcanzó sus usos.', 400, 'COUPON_UNAVAILABLE');
+    }
+    return coupon;
+  }
+  async function reserveCoupon(subscription) {
+    await subscription.$locals.billingLease.guard();
+    if (!subscription.coupon?._id) return;
+    const date = now();
+    const coupon = await Coupon.findOneAndUpdate({
+      _id: subscription.coupon._id, active: true, deletedAt: null,
+      $and: [{ $or: [{ validFrom: null }, { validFrom: { $lte: date } }] },
+        { $or: [{ validUntil: null }, { validUntil: { $gt: date } }] }],
+      $expr: { $lt: [{ $add: [{ $size: '$usedBy' }, { $size: '$reservations' }] }, '$maxUses'] },
+      reservations: { $ne: subscription._id }, usedBy: { $ne: subscription._id }
+    }, { $addToSet: { reservations: subscription._id } }, { new: true });
+    if (!coupon) {
+      const existing = await Coupon.exists({ _id: subscription.coupon._id, $or: [{ reservations: subscription._id }, { usedBy: subscription._id }] });
+      if (!existing) throw new BillingError('El cupón acaba de alcanzar sus usos o ya no está activo.', 409, 'COUPON_UNAVAILABLE');
+    }
+  }
+  async function releaseCoupon(subscription) {
+    await subscription.$locals.billingLease.guard();
+    if (subscription.coupon?._id) await Coupon.updateOne({ _id: subscription.coupon._id }, { $pull: { reservations: subscription._id } });
+  }
+  async function consumeCoupon(subscription) {
+    await subscription.$locals.billingLease.guard();
+    if (!subscription.coupon?._id) return;
+    // A late provider payment after checkout cancellation must not overrun a coupon's hard limit.
+    const consumed = await Coupon.updateOne({ _id: subscription.coupon._id,
+      $or: [{ usedBy: subscription._id }, { reservations: subscription._id },
+        { $expr: { $lt: [{ $add: [{ $size: '$usedBy' }, { $size: '$reservations' }] }, '$maxUses'] } }]
+    }, { $pull: { reservations: subscription._id }, $addToSet: { usedBy: subscription._id } });
+    if (!consumed.matchedCount) throw new BillingError('Un pago tardío requiere revisar el cupón y su reembolso.', 409, 'COUPON_PAYMENT_REVIEW');
+  }
+  async function withLock(id, task) {
+    const token = randomUUID();
+    const subscription = await Subscription.findOneAndUpdate({ _id: id,
+      $or: [{ lockUntil: null }, { lockUntil: { $lte: now() } }]
+    }, { $set: { lockToken: token, lockUntil: new Date(now().getTime() + leaseMs) } }, { new: true });
+    if (!subscription) throw new BillingError('Esta suscripción se está actualizando. Inténtalo en unos segundos.', 409, 'BILLING_BUSY');
+    let lost = false, renewing = null;
+    const renew = async () => {
+      if (lost) throw leaseLost();
+      if (!renewing) renewing = (async () => {
+        const renewed = await Subscription.updateOne({ _id: id, lockToken: token, lockUntil: { $gt: now() } },
+          { $set: { lockUntil: new Date(now().getTime() + leaseMs) } });
+        if (!renewed.matchedCount) { lost = true; throw leaseLost(); }
+      })().finally(() => { renewing = null; });
+      return renewing;
+    };
+    const guard = async () => {
+      await renew();
+      if (!await Subscription.exists({ _id: id, lockToken: token, __v: subscription.__v })) { lost = true; throw leaseLost(); }
+    };
+    subscription.$locals.billingLease = { token, now, guard };
+    const heartbeat = setInterval(() => { void renew().catch(() => { lost = true; }); }, Math.min(10000, Math.floor(leaseMs / 3)));
+    heartbeat.unref();
+    try { return await task(subscription); }
+    finally {
+      clearInterval(heartbeat);
+      if (renewing) await renewing.catch(() => {});
+      await Subscription.updateOne({ _id: id, lockToken: token }, { $unset: { lockUntil: 1, lockToken: 1 } });
+    }
+  }
+  function assertRemote(subscription, remote) {
+    if (!remote?.id || String(remote.external_reference) !== String(subscription._id) ||
+        (subscription.providerId && remote.id !== subscription.providerId) || remote.auto_recurring?.currency_id !== 'MXN' ||
+        Number(remote.auto_recurring?.frequency) !== (subscription.plan === 'annual' ? 12 : 1) ||
+        remote.auto_recurring?.frequency_type !== 'months' ||
+        (subscription.providerCollectorId && String(remote.collector_id) !== subscription.providerCollectorId)) {
+      throw new BillingError('La suscripción del proveedor requiere revisión.', 502, 'PROVIDER_MISMATCH');
+    }
+  }
+  async function applyNextPrice(subscription, remote) {
+    if (amountCents(remote.auto_recurring.transaction_amount) === subscription.nextAmountCents) return remote;
+    const updated = await mutateProvider(subscription, () => client.update(subscription.providerId,
+      { auto_recurring: { transaction_amount: subscription.nextAmountCents / 100, currency_id: 'MXN' } },
+      `${subscription._id}-price-${subscription.paidCycles}-${subscription.nextAmountCents}`));
+    assertRemote(subscription, updated);
+    if (amountCents(updated.auto_recurring.transaction_amount) !== subscription.nextAmountCents) {
+      throw new BillingError('El proveedor no confirmó el próximo importe.', 502, 'PRICE_NOT_APPLIED');
+    }
+    return updated;
+  }
+  async function attachRemote(subscription, remote) {
+    assertRemote(subscription, remote);
+    subscription.providerId = remote.id;
+    subscription.providerCollectorId = String(remote.collector_id);
+    if (remote.payer_id) subscription.providerPayerId = String(remote.payer_id);
+    subscription.providerStatus = remote.status;
+    subscription.providerAmountCents = amountCents(remote.auto_recurring.transaction_amount);
+    if (remote.init_point) subscription.checkoutUrl = validateCheckoutUrl(remote.init_point);
+    await persistSubscription(subscription);
+  }
+  async function ensureProviderSubscription(subscription) {
+    if (subscription.providerId) return client.get(subscription.providerId);
+    // Recover an accepted POST after a timeout before attempting the same idempotent creation again.
+    const search = await client.findByReference(String(subscription._id));
+    const matches = (search.results || []).filter(item => String(item.external_reference) === String(subscription._id));
+    if (matches.length > 1) throw new BillingError('Se requiere revisar la suscripción antes de continuar.', 409, 'DUPLICATE_PROVIDER_SUBSCRIPTION');
+    if (matches.length === 1) {
+      const remote = await client.get(matches[0].id);
+      await attachRemote(subscription, remote);
+      return remote;
+    }
+    if (subscription.checkoutExpiresAt <= now() || subscription.desiredStatus === 'canceled') return null;
+    if (subscription.creationAttemptedAt) {
+      throw new BillingError('Estamos confirmando la compra con Mercado Pago. No crees otra suscripción; vuelve a consultar esta compra en unos minutos.', 409, 'CHECKOUT_CONFIRMING');
+    }
+    await reserveCoupon(subscription);
+    subscription.creationAttemptedAt = now();
+    await persistSubscription(subscription);
+    const remote = await mutateProvider(subscription, () => client.create({
+      reason: `TABLEU · ${subscription.workspaceName} · ${subscription.plan === 'annual' ? 'anual' : 'mensual'}`,
+      external_reference: String(subscription._id), payer_email: subscription.payerEmail,
+      back_url: `${client.config.origin}/espacios?subscription=${subscription._id}`,
+      auto_recurring: { frequency: subscription.plan === 'annual' ? 12 : 1, frequency_type: 'months',
+        transaction_amount: subscription.nextAmountCents / 100, currency_id: 'MXN' }, status: 'pending'
+    }, String(subscription._id)));
+    await attachRemote(subscription, remote);
+    return remote;
+  }
+  async function checkout(owner, body) {
+    assertPaymentsAvailable(client.config);
+    if (!['owner', 'superAdmin'].includes(owner.role)) throw new BillingError('Activa una cuenta Owner para adquirir espacios.', 403, 'OWNER_REQUIRED');
+    assertPlan(body.plan);
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!name || name.length > 80) throw new BillingError('El espacio debe tener un nombre de 1 a 80 caracteres.');
+    if (typeof body.requestId !== 'string' || !/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(body.requestId)) {
+      throw new BillingError('La solicitud de compra no tiene un identificador válido.');
+    }
+    const code = normalizeCouponCode(body.couponCode);
+    let subscription = await Subscription.findOne({ ownerId: owner._id, requestId: body.requestId });
+    if (!subscription) {
+      if (await Subscription.countDocuments({ ownerId: owner._id, status: 'pending' }) >= 5) {
+        throw new BillingError('Termina o cancela tus compras pendientes antes de crear otra.', 409, 'CHECKOUT_LIMIT');
+      }
+      const coupon = snapshotCoupon(await getCoupon(code));
+      const subscriptionId = new mongoose.Types.ObjectId(), workspaceId = new mongoose.Types.ObjectId();
+      try {
+        subscription = await Subscription.create({ _id: subscriptionId, workspaceId, workspaceName: name,
+          ownerId: owner._id, payerEmail: owner.email, requestId: body.requestId, plan: body.plan,
+          environment: client.config.environment, coupon, nextAmountCents: priceCents(body.plan, 0, coupon),
+          checkoutExpiresAt: new Date(now().getTime() + 24 * 3600000) });
+      } catch (error) {
+        if (error.code !== 11000) throw error;
+        subscription = await Subscription.findOne({ ownerId: owner._id, requestId: body.requestId });
+      }
+    }
+    if (!subscription || subscription.plan !== body.plan || subscription.workspaceName !== name || (subscription.coupon?.code || '') !== code) {
+      throw new BillingError('Este identificador ya pertenece a otra compra.', 409, 'IDEMPOTENCY_CONFLICT');
+    }
+    if (subscription.status === 'cancelled') throw new BillingError('La compra ya fue cancelada. Inicia una nueva.', 409, 'CHECKOUT_CANCELLED');
+    return withLock(subscription._id, async locked => {
+      await Workspace.updateOne({ _id: locked.workspaceId }, { $setOnInsert: {
+        name: locked.workspaceName, ownerId: owner._id, createdBy: owner._id, admins: [], members: [owner._id],
+        status: 'pending', accessType: 'subscription', billingSubscriptionId: locked._id
+      } }, { upsert: true, runValidators: true });
+      try {
+        const remote = await ensureProviderSubscription(locked);
+        if (!remote) throw new BillingError('Este enlace de compra venció. Inicia una nueva compra.', 409, 'CHECKOUT_EXPIRED');
+        locked.lastError = undefined;
+        locked.nextReconcileAt = new Date(now().getTime() + 60000);
+        await persistSubscription(locked);
+        return { subscription: await serializeSubscription(locked), checkoutUrl: locked.checkoutUrl };
+      } catch (error) {
+        locked.lastError = error.code || 'CHECKOUT_ERROR';
+        locked.nextReconcileAt = new Date(now().getTime() + 60000);
+        await persistSubscription(locked);
+        throw error;
+      }
+    });
+  }
+  async function reconcileLocked(subscription, { forcePaymentId } = {}) {
+    let remote = await ensureProviderSubscription(subscription);
+    if (!remote) {
+      subscription.status = 'cancelled';
+      subscription.desiredStatus = 'canceled';
+      await releaseCoupon(subscription);
+      subscription.nextReconcileAt = new Date(now().getTime() + 24 * 3600000);
+      await persistSubscription(subscription);
+      return subscription;
+    }
+    assertRemote(subscription, remote);
+    if (subscription.environment !== client.config.environment) throw new BillingError('La cuenta de pagos no corresponde al entorno.', 503, 'PAYMENT_ENVIRONMENT');
+    if (!subscription.providerId) await attachRemote(subscription, remote);
+    const invoices = await client.invoices(remote.id, () => subscription.$locals.billingLease.guard());
+    invoices.sort((a, b) => new Date(a.debit_date || a.date_created) - new Date(b.debit_date || b.date_created) || String(a.id).localeCompare(String(b.id)));
+    for (const invoice of invoices) {
+      await subscription.$locals.billingLease.guard();
+      if (String(invoice.preapproval_id) !== subscription.providerId || !invoice.payment?.id) continue;
+      if (String(invoice.external_reference) !== String(subscription._id)) throw new BillingError('La factura no pertenece a la suscripción.', 502, 'INVOICE_MISMATCH');
+      const existing = subscription.payments.find(item => item.paymentId === String(invoice.payment.id));
+      const existingInvoice = subscription.payments.find(item => item.invoiceId === String(invoice.id));
+      if ((existingInvoice && existingInvoice.paymentId !== String(invoice.payment.id)) || (existing && existing.invoiceId !== String(invoice.id))) {
+        throw new BillingError('La relación entre factura y pago cambió y requiere revisión.', 409, 'INVOICE_PAYMENT_CHANGED');
+      }
+      const invoiceChanged = existing && ((asDate(invoice.last_modified)?.getTime() || 0) > (existing.providerUpdatedAt?.getTime() || 0) ||
+        invoice.payment.status !== existing.status || invoice.currency_id !== 'MXN' || amountCents(invoice.transaction_amount) !== existing.amountCents);
+      const recentlyVerified = existing?.verifiedAt && now().getTime() - existing.verifiedAt.getTime() < 24 * 3600000;
+      if (existing && !invoiceChanged && recentlyVerified && String(forcePaymentId) !== existing.paymentId) continue;
+      const payment = await client.payment(invoice.payment.id);
+      if (String(payment.id) !== String(invoice.payment.id) || payment.currency_id !== 'MXN' ||
+          payment.live_mode !== (subscription.environment === 'production') ||
+          String(payment.collector_id) !== subscription.providerCollectorId ||
+          (subscription.providerPayerId && String(payment.payer?.id) !== subscription.providerPayerId) ||
+          (payment.external_reference != null && String(payment.external_reference) !== String(subscription._id))) {
+        throw new BillingError('El pago no corresponde a esta suscripción o entorno.', 502, 'PAYMENT_MISMATCH');
+      }
+      const effectivePaymentStatus = payment.status === 'approved' && Number(payment.transaction_amount_refunded || 0) >= Number(payment.transaction_amount) ? 'refunded' : payment.status;
+      const updatedAt = asDate(payment.date_last_updated) || now();
+      if (existing && existing.providerUpdatedAt > updatedAt) continue;
+      if (existing) {
+        if (amountCents(payment.transaction_amount) !== existing.amountCents || amountCents(invoice.transaction_amount) !== existing.amountCents || invoice.currency_id !== 'MXN') {
+          throw new BillingError('El importe histórico del pago requiere revisión.', 409, 'PAYMENT_AMOUNT_MISMATCH');
+        }
+        existing.status = effectivePaymentStatus;
+        existing.providerUpdatedAt = updatedAt;
+        existing.verifiedAt = now();
+        continue;
+      }
+      if (effectivePaymentStatus !== 'approved') continue;
+      const cycle = subscription.payments.length;
+      const expected = priceCents(subscription.plan, cycle, subscription.coupon);
+      if (amountCents(payment.transaction_amount) !== expected || amountCents(invoice.transaction_amount) !== expected || invoice.currency_id !== 'MXN') {
+        throw new BillingError('El importe cobrado requiere una revisión administrativa.', 409, 'PAYMENT_AMOUNT_MISMATCH');
+      }
+      const paidAt = asDate(payment.date_approved), debitDate = asDate(invoice.debit_date);
+      if (!paidAt || !debitDate) throw new BillingError('La fecha del pago no es válida.', 502, 'PAYMENT_DATE');
+      // Delayed notifications must not create a fresh period starting at notification time.
+      const previous = subscription.payments.at(-1);
+      const previousEnd = previous?.periodEnd;
+      const periodStart = previousEnd && previousEnd > debitDate ? new Date(previousEnd) : debitDate;
+      const previousAnchor = previous?.anchorDay || previous?.periodStart.getUTCDate();
+      const monthEnd = new Date(Date.UTC(periodStart.getUTCFullYear(), periodStart.getUTCMonth() + 1, 0)).getUTCDate();
+      const anchorDay = previousAnchor && Math.min(previousAnchor, monthEnd) === periodStart.getUTCDate() ? previousAnchor : periodStart.getUTCDate();
+      subscription.payments.push({ invoiceId: String(invoice.id), paymentId: String(payment.id), cycle, anchorDay,
+        amountCents: expected, status: effectivePaymentStatus, paidAt, periodStart,
+        periodEnd: addMonths(periodStart, subscription.plan === 'annual' ? 12 : 1, anchorDay), providerUpdatedAt: updatedAt, verifiedAt: now() });
+    }
+    subscription.paidCycles = subscription.payments.length;
+    const validPeriods = subscription.payments.filter(payment => payment.status === 'approved');
+    subscription.paidUntil = validPeriods.length ? new Date(Math.max(...validPeriods.map(payment => payment.periodEnd.getTime()))) : undefined;
+    subscription.nextAmountCents = priceCents(subscription.plan, subscription.paidCycles, subscription.coupon);
+    if (subscription.paidCycles) await consumeCoupon(subscription);
+    if (remote.payer_id) subscription.providerPayerId = String(remote.payer_id);
+    const workspace = await Workspace.findById(subscription.workspaceId);
+    if (!workspace || workspace.deleting || workspace.status === 'closed' || workspace.accessType === 'free') subscription.desiredStatus = 'canceled';
+    if (workspace?.status === 'suspended' && subscription.desiredStatus !== 'canceled') subscription.desiredStatus = 'paused';
+    if (remote.status === 'pending' && subscription.checkoutExpiresAt <= now()) subscription.desiredStatus = 'canceled';
+    if (subscription.resumeAt && subscription.resumeAt <= now() && workspace?.status === 'active' && subscription.desiredStatus === 'paused') {
+      subscription.desiredStatus = 'authorized';
+      subscription.resumeAt = undefined;
+    }
+    if (['canceled', 'cancelled'].includes(remote.status)) {
+      subscription.status = 'cancelled';
+      subscription.desiredStatus = 'canceled';
+      if (!subscription.paidCycles) await releaseCoupon(subscription);
+    } else if (subscription.desiredStatus === 'canceled' || subscription.desiredStatus === 'paused' || subscription.desiredStatus === 'authorized') {
+      if (remote.status !== subscription.desiredStatus) {
+        // A resume can trigger an immediate debit: set its correct price while still paused.
+        if (subscription.desiredStatus === 'authorized') remote = await applyNextPrice(subscription, remote);
+        remote = await mutateProvider(subscription, () => client.update(subscription.providerId, { status: subscription.desiredStatus }));
+        assertRemote(subscription, remote);
+      }
+    }
+    if (remote.status === 'authorized') {
+      remote = await applyNextPrice(subscription, remote);
+      // A later pause made by the subscriber in Mercado Pago must remain paused.
+      if (subscription.desiredStatus === 'authorized') subscription.desiredStatus = undefined;
+    }
+    subscription.providerStatus = remote.status;
+    subscription.providerAmountCents = amountCents(remote.auto_recurring.transaction_amount);
+    subscription.nextPaymentAt = asDate(remote.next_payment_date);
+    subscription.status = ['canceled', 'cancelled'].includes(remote.status) ? 'cancelled' : remote.status === 'paused' ? 'paused' : remote.status === 'authorized' ?
+      (subscription.paidCycles && (!subscription.paidUntil || subscription.paidUntil <= now()) ? 'past_due' : 'authorized') : 'pending';
+    if (subscription.status === 'cancelled' && !subscription.paidCycles) await releaseCoupon(subscription);
+    subscription.lastError = undefined;
+    subscription.nextReconcileAt = new Date(now().getTime() + (subscription.status === 'cancelled' ? 3600000 : 60000));
+    await persistSubscription(subscription);
+    if (workspace) {
+      const entitlementChanged = (workspace.paidUntil?.getTime() || 0) !== (subscription.paidUntil?.getTime() || 0);
+      const activate = workspace.status === 'pending' && subscription.paidUntil > now();
+      if (entitlementChanged || activate) {
+        await subscription.$locals.billingLease.guard();
+        const update = subscription.paidUntil ? { $set: { paidUntil: subscription.paidUntil } } : { $unset: { paidUntil: 1 } };
+        if (activate) update.$set = { ...update.$set, status: 'active' };
+        await Workspace.updateOne({ _id: workspace._id, status: workspace.status }, update);
+        notifyWorkspace(workspace._id);
+      }
+    }
+    return subscription;
+  }
+  async function reconcile(id, options = {}) {
+    assertPaymentsAvailable(client.config);
+    return withLock(id, async subscription => {
+      try { return await reconcileLocked(subscription, options); }
+      catch (error) {
+        subscription.lastError = error.code || 'RECONCILE_ERROR';
+        subscription.nextReconcileAt = new Date(now().getTime() + 60000);
+        if (['PAYMENT_AMOUNT_MISMATCH', 'PAYMENT_MISMATCH', 'PROVIDER_MISMATCH', 'DUPLICATE_PROVIDER_SUBSCRIPTION', 'INVOICE_MISMATCH', 'INVOICE_PAYMENT_CHANGED', 'COUPON_PAYMENT_REVIEW'].includes(error.code)) {
+          subscription.status = 'review';
+          subscription.desiredStatus = 'paused';
+          if (subscription.providerId) {
+            try { await mutateProvider(subscription, () => client.update(subscription.providerId, { status: 'paused' })); }
+            catch { /* persisted desiredStatus is retried by the worker */ }
+          }
+        }
+        await persistSubscription(subscription);
+        throw error;
+      }
+    });
+  }
+  async function setStatus(id, desiredStatus, resumeAt = null) {
+    assertPaymentsAvailable(client.config);
+    return withLock(id, async subscription => {
+      subscription.desiredStatus = desiredStatus;
+      subscription.resumeAt = resumeAt || undefined;
+      subscription.nextReconcileAt = now();
+      await persistSubscription(subscription);
+      let remote = await ensureProviderSubscription(subscription);
+      if (remote && ['canceled', 'cancelled'].includes(remote.status)) {
+        subscription.providerStatus = remote.status;
+        subscription.status = 'cancelled';
+        subscription.desiredStatus = 'canceled';
+        subscription.resumeAt = undefined;
+        await persistSubscription(subscription);
+        if (desiredStatus !== 'canceled') throw new BillingError('La suscripción fue cancelada en Mercado Pago y no se puede reactivar.', 409, 'SUBSCRIPTION_CANCELLED');
+      } else if (remote) {
+        if (desiredStatus === 'authorized') remote = await applyNextPrice(subscription, remote);
+        const result = await mutateProvider(subscription, () => client.update(remote.id, { status: desiredStatus }));
+        assertRemote(subscription, result);
+        if (result.status !== desiredStatus) throw new BillingError('El proveedor no confirmó el cambio de suscripción.', 502, 'STATUS_NOT_APPLIED');
+      }
+      subscription.providerStatus = desiredStatus;
+      subscription.status = desiredStatus === 'canceled' ? 'cancelled' : desiredStatus;
+      if (desiredStatus === 'authorized') subscription.desiredStatus = undefined;
+      subscription.lastError = undefined;
+      await persistSubscription(subscription);
+      if (desiredStatus === 'canceled' && !subscription.paidCycles) await releaseCoupon(subscription);
+      return subscription;
+    });
+  }
+  return { checkout, reconcile, setStatus, getCoupon, quote: async (plan, code) => quotePlan(assertPlan(plan), await getCoupon(code)) };
+}
+
+export const billingService = () => createBillingService();
+
+export const ensureBillingIndexes = () => Promise.all([Subscription.init(), Coupon.init(), BillingWebhook.init()]);
+
+export async function processBillingWebhook(event, service = billingService(), client = createMercadoPagoClient()) {
+  let providerId, forcePaymentId;
+  if (event.topic === 'subscription_preapproval') providerId = event.resourceId;
+  else if (event.topic === 'subscription_authorized_payment') {
+    const invoice = await client.invoice(event.resourceId);
+    providerId = invoice.preapproval_id;
+    if (invoice.payment?.id) forcePaymentId = String(invoice.payment.id);
+  }
+  else if (event.topic === 'payment') {
+    const existing = await Subscription.findOne({ 'payments.paymentId': event.resourceId });
+    if (existing) return service.reconcile(existing._id, { forcePaymentId: event.resourceId });
+    const payment = await client.payment(event.resourceId);
+    const reference = payment.external_reference;
+    if (mongoose.isObjectIdOrHexString(reference)) {
+      const subscription = await Subscription.findById(reference);
+      if (subscription) return service.reconcile(subscription._id, { forcePaymentId: event.resourceId });
+    }
+    // New subscription invoices also emit subscription_authorized_payment; recurring reconciliation recovers missing notifications.
+    return null;
+  }
+  if (!providerId) return null;
+  const subscription = await Subscription.findOne({ providerId: String(providerId) });
+  if (!subscription) return null;
+  return service.reconcile(subscription._id, { forcePaymentId });
+}
+
+export function startBillingReconciliation() {
+  if (!paymentConfiguration().available) return () => {};
+  let busy = false, stopped = false;
+  const tick = async () => {
+    if (busy || stopped) return;
+    busy = true;
+    try {
+      const service = billingService();
+      for (let index = 0; index < 20 && !stopped; index++) {
+        const token = randomUUID(), now = new Date();
+        const event = await BillingWebhook.findOneAndUpdate({ state: 'pending', nextAttemptAt: { $lte: now },
+          $or: [{ lockUntil: null }, { lockUntil: { $lte: now } }] },
+          { $set: { lockUntil: new Date(Date.now() + 180000), lockToken: token }, $inc: { attempts: 1 } }, { new: true });
+        if (!event) break;
+        try {
+          await processBillingWebhook(event, service);
+          await BillingWebhook.updateOne({ _id: event._id, lockToken: token }, { $set: { state: 'done', completedAt: new Date() }, $unset: { lockUntil: 1, lockToken: 1, lastError: 1 } });
+        } catch (error) {
+          await BillingWebhook.updateOne({ _id: event._id, lockToken: token }, { $set: { nextAttemptAt: new Date(Date.now() + Math.min(3600000, 30000 * 2 ** Math.min(event.attempts, 7))), lastError: error.code || 'RECONCILE_ERROR' }, $unset: { lockUntil: 1, lockToken: 1 } });
+        }
+      }
+      const due = await Subscription.find({ nextReconcileAt: { $lte: new Date() } }).sort({ nextReconcileAt: 1 }).limit(20).select('_id');
+      for (const subscription of due) {
+        if (stopped) break;
+        try { await service.reconcile(subscription._id); }
+        catch (error) { if (error.code !== 'BILLING_BUSY') console.warn('TABLEU billing reconciliation:', error.code || 'RECONCILE_ERROR'); }
+      }
+    } catch (error) { console.warn('TABLEU billing worker:', error.code || error.name); }
+    finally { busy = false; }
+  };
+  const timer = setInterval(tick, 30000);
+  timer.unref();
+  void tick();
+  return () => { stopped = true; clearInterval(timer); };
+}

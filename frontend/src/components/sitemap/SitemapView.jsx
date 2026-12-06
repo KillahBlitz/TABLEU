@@ -21,7 +21,8 @@ import { UploadCloud, CheckCircle2 } from 'lucide-react';
 import '../../styles/sitemap.css';
 
 export const SitemapView = () => {
-  const { user, isAdmin } = useAuth();
+  const { user } = useAuth();
+  const { isWorkspaceAdmin: isAdmin } = useWorkspace();
   const { activeWorkspace } = useWorkspace();
   const workspaceId = activeWorkspace._id;
   const getSitemap = () => loadSitemap(workspaceId);

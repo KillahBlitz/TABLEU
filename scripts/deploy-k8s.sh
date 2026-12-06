@@ -61,27 +61,17 @@ PYCODE
 fi
 
 python3 - <<'PYCODE'
-import base64, json, os, pathlib, re
+import json, os, pathlib, re
 root = pathlib.Path(os.environ['DEPLOY_TMP'])
-keys = ['MONGO_URI', 'JWT_SECRET', 'DEFAULT_ADMIN_PASSWORD']
 images = ['BACKEND_IMAGE', 'FRONTEND_IMAGE']
-for key in keys + images + ['RELEASE_ID']:
+for key in images + ['RELEASE_ID']:
     if not os.environ.get(key): raise SystemExit(f'Falta {key} en el despliegue.')
-if len(os.environ['JWT_SECRET']) < 32 or os.environ['JWT_SECRET'] == 'tableu_super_secret_jwt_key_2026':
-    raise SystemExit('JWT_SECRET requiere una clave aleatoria de al menos 32 caracteres.')
-if len(os.environ['DEFAULT_ADMIN_PASSWORD']) < 12:
-    raise SystemExit('DEFAULT_ADMIN_PASSWORD requiere al menos 12 caracteres.')
-if not os.environ['MONGO_URI'].startswith(('mongodb://', 'mongodb+srv://')):
-    raise SystemExit('MONGO_URI no tiene formato MongoDB.')
 for key in images:
     if not re.fullmatch(r'ghcr\.io/[a-z0-9._/-]+@sha256:[a-f0-9]{64}', os.environ[key]):
         raise SystemExit(f'{key} debe ser una imagen GHCR fijada por digest sha256.')
 if not re.fullmatch(r'[A-Za-z0-9._-]+', os.environ['RELEASE_ID']):
     raise SystemExit('RELEASE_ID inválido.')
 namespace = os.environ['DEPLOY_NAMESPACE']
-secret = {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': 'tableu-runtime', 'namespace': namespace},
-          'type': 'Opaque', 'data': {key: base64.b64encode(os.environ[key].encode()).decode() for key in keys}}
-(root / 'secrets.json').write_text(json.dumps(secret))
 environment = 'devel' if namespace == 'tableu-dev' else 'prod'
 manifest = pathlib.Path(f'k8s/{environment}/deployment.yaml').read_text()
 for key in images + ['RELEASE_ID']: manifest = manifest.replace('${' + key + '}', os.environ[key])
@@ -98,11 +88,42 @@ if ! "${kube[@]}" --request-timeout=20s -n "$DEPLOY_NAMESPACE" get secret tableu
   echo 'Falta el Secret tableu-tunnel del entorno o no se puede acceder al clúster.' >&2
   exit 1
 fi
+# ConfigMaps are public settings; inspect only the nonempty key names of Secrets.
+for config in tableu-mongodb tableu-payments; do
+  if ! "${kube[@]}" --request-timeout=20s -n "$DEPLOY_NAMESPACE" get configmap "$config" -o json > "$deploy_tmp/$config.json"; then
+    echo "Falta $config. Ejecuta scripts/setup-saas-secrets.sh en eye antes de desplegar." >&2
+    exit 1
+  fi
+done
+for secret in tableu-runtime tableu-mongodb-auth tableu-payments-auth; do
+  if ! "${kube[@]}" --request-timeout=20s -n "$DEPLOY_NAMESPACE" get secret "$secret" --ignore-not-found \
+    -o 'go-template={{range $key,$value := .data}}{{if $value}}{{$key}}{{"\n"}}{{end}}{{end}}' > "$deploy_tmp/$secret.keys"; then
+    echo "No se pudo comprobar $secret. Revisa permisos de lectura." >&2
+    exit 1
+  fi
+done
+python3 - <<'PYCONFIG'
+import json, os, pathlib
+root = pathlib.Path(os.environ['DEPLOY_TMP'])
+configs = {name: json.loads((root / (name + '.json')).read_text()).get('data', {}) for name in ['tableu-mongodb', 'tableu-payments']}
+for key in ['MONGO_HOST', 'MONGO_PORT', 'MONGO_AUTH_SOURCE']:
+    if not configs['tableu-mongodb'].get(key): raise SystemExit(f'Falta {key} en ConfigMap tableu-mongodb.')
+namespace = os.environ['DEPLOY_NAMESPACE']
+expected_origin = 'https://tableu-dev.kinasisdev.com' if namespace == 'tableu-dev' else 'https://tableu.kinasisdev.com'
+expected_environment = 'sandbox' if namespace == 'tableu-dev' else 'production'
+payments = configs['tableu-payments']
+if payments.get('APP_ORIGIN') != expected_origin or payments.get('MP_ENVIRONMENT') != expected_environment:
+    raise SystemExit('tableu-payments no corresponde al entorno seleccionado. Revisa APP_ORIGIN y MP_ENVIRONMENT.')
+if payments.get('MP_ENABLED') not in ['true', 'false']:
+    raise SystemExit('Configura MP_ENABLED como true o false en tableu-payments.')
+required = {'tableu-runtime': ['JWT_SECRET', 'DEFAULT_ADMIN_PASSWORD'], 'tableu-mongodb-auth': ['MONGO_USERNAME', 'MONGO_PASSWORD']}
+if payments['MP_ENABLED'] == 'true': required['tableu-payments-auth'] = ['MP_ACCESS_TOKEN', 'MP_WEBHOOK_SECRET']
+for name, keys in required.items():
+    available = set((root / (name + '.keys')).read_text().splitlines())
+    missing = set(keys) - available
+    if missing: raise SystemExit(f'Faltan claves en Secret {name}: {", ".join(sorted(missing))}. Ejecuta setup-saas-secrets.sh.')
+PYCONFIG
 "${kube[@]}" --request-timeout=20s get storageclass local-path -o name
-if ! "${kube[@]}" --request-timeout=30s -n "$DEPLOY_NAMESPACE" apply --server-side --field-manager=tableu-actions -f "$deploy_tmp/secrets.json" >"$deploy_tmp/secret-output" 2>&1; then
-  echo 'No se pudo actualizar tableu-runtime. Revisa conexión y permisos; se omiten credenciales.' >&2
-  exit 1
-fi
 "${kube[@]}" --request-timeout=30s -n "$DEPLOY_NAMESPACE" apply -f "$deploy_tmp/deployment.yaml"
 
 for deployment in tableu-backend tableu-frontend; do

@@ -2,23 +2,9 @@ import React from 'react';
 import { ShieldCheck, Code, UserCheck, Briefcase, Cpu, CheckSquare } from 'lucide-react';
 
 export const RoleBadge = ({ role }) => {
-  const isAdmin = role === 'admin' || role === 'superAdmin';
-
-  return (
-    <span className={`role-badge ${isAdmin ? 'admin' : 'developer'}`}>
-      {isAdmin ? (
-        <>
-          <ShieldCheck size={12} />
-          {role === 'superAdmin' ? 'Super Admin' : 'Admin'}
-        </>
-      ) : (
-        <>
-          <Code size={12} />
-          Developer
-        </>
-      )}
-    </span>
-  );
+  const roles = { superAdmin: ['Super Admin', ShieldCheck], owner: ['Owner', Briefcase], admin: ['Admin', ShieldCheck], member: ['Miembro', UserCheck], developer: ['Miembro', UserCheck] };
+  const [label, Icon] = roles[role] || ['Miembro', UserCheck];
+  return <span className={`role-badge ${['superAdmin','owner','admin'].includes(role) ? 'admin' : 'developer'}`}><Icon size={12} />{label}</span>;
 };
 
 const JOB_ROLE_CONFIG = {

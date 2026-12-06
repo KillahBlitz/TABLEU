@@ -1,7 +1,7 @@
+import { useWorkspace } from '../../context/WorkspaceContext';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { epicService } from '../../services/epicService';
 import { EpicManagerModal } from '../epics/EpicManagerModal';
-import { useAuth } from '../../context/AuthContext';
 import {
   Calendar,
   ChevronLeft,
@@ -98,7 +98,7 @@ const isSameDay = (d1, d2) => {
 };
 
 export const CronogramaView = () => {
-  const { isAdmin } = useAuth();
+  const { isWorkspaceAdmin: isAdmin } = useWorkspace();
   const [epics, setEpics] = useState([]);
   const [loading, setLoading] = useState(true);
 

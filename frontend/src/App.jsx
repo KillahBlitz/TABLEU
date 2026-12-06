@@ -1,40 +1,89 @@
-import { WorkspaceProvider, useWorkspace } from './context/WorkspaceContext';
-import { WorkspaceSwitcher } from './components/workspaces/WorkspaceSwitcher';
-import React from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { AuthProvider, useAuth } from './context/AuthContext';
-import { ParticleBackground } from './components/common/ParticleBackground';
-import { Navbar } from './components/common/Navbar';
-import { ProtectedRoute } from './components/common/ProtectedRoute';
-import { AuthView } from './components/auth/AuthView';
-import { KanbanBoard } from './components/kanban/KanbanBoard';
-import { BacklogView } from './components/backlog/BacklogView';
-import { SiteMapsContainer } from './components/sitemap/SiteMapsContainer';
-import { KpiDashboard } from './components/kpis/KpiDashboard';
-import { AttendanceDashboard } from './components/attendance/AttendanceDashboard';
+import React from "react";
+import {
+  BrowserRouter,
+  Routes,
+  Route,
+  Link,
+  useLocation,
+} from "react-router-dom";
+import { AuthProvider, useAuth } from "./context/AuthContext";
+import { WorkspaceProvider, useWorkspace } from "./context/WorkspaceContext";
+import { WorkspaceSwitcher } from "./components/workspaces/WorkspaceSwitcher";
+import { ParticleBackground } from "./components/common/ParticleBackground";
+import { Navbar } from "./components/common/Navbar";
+import { ProtectedRoute } from "./components/common/ProtectedRoute";
+import { AuthView } from "./components/auth/AuthView";
+import { PasswordRecovery } from "./components/auth/PasswordRecovery";
+import { KanbanBoard } from "./components/kanban/KanbanBoard";
+import { BacklogView } from "./components/backlog/BacklogView";
+import { SiteMapsContainer } from "./components/sitemap/SiteMapsContainer";
+import { KpiDashboard } from "./components/kpis/KpiDashboard";
+import { AttendanceDashboard } from "./components/attendance/AttendanceDashboard";
+import { PublicHeader } from "./components/saas/PublicHeader";
+import { HomePage } from "./components/saas/HomePage";
+import { AcquirePage } from "./components/saas/AcquirePage";
+import { OwnerSpaces } from "./components/saas/OwnerSpaces";
+import { PlatformPage } from "./components/saas/PlatformPage";
+import "./styles/saas.css";
 
+const publicPaths = ["/", "/login", "/adquirir", "/recuperar", "/restablecer"];
 const AppLayout = ({ children }) => {
   const { user } = useAuth();
-  const { activeWorkspace } = useWorkspace();
-
+  const { activeWorkspace, effectiveRole } = useWorkspace();
+  const { pathname } = useLocation();
+  const isPublic = publicPaths.includes(pathname);
+  const accountPage = ["/espacios", "/plataforma"].includes(pathname);
+  const pageKey =
+    isPublic || accountPage
+      ? pathname
+      : `${user?._id}:${activeWorkspace?._id}:${effectiveRole}:${activeWorkspace?.available}`;
   return (
     <div className="app-container">
-      {user && <><Navbar /><WorkspaceSwitcher /></>}
-      <main className="main-content" key={`${user?._id || user?.id}:${user?.role}:${activeWorkspace?._id}:${activeWorkspace?.updatedAt}`}>{children}</main>
+      {isPublic || !user ? (
+        <PublicHeader />
+      ) : (
+        <>
+          <Navbar />
+          {!accountPage && <WorkspaceSwitcher />}
+        </>
+      )}
+      <main
+        className={`main-content ${isPublic ? "public-main" : ""}`}
+        key={pageKey}
+      >
+        {children}
+      </main>
     </div>
   );
 };
-
-export const App = () => {
-  return (
-    <AuthProvider>
-      <WorkspaceProvider>
+export const App = () => (
+  <AuthProvider>
+    <WorkspaceProvider>
       <ParticleBackground />
       <BrowserRouter>
         <AppLayout>
           <Routes>
+            <Route path="/" element={<HomePage />} />
             <Route path="/login" element={<AuthView />} />
-
+            <Route path="/adquirir" element={<AcquirePage />} />
+            <Route path="/recuperar" element={<PasswordRecovery />} />
+            <Route path="/restablecer" element={<PasswordRecovery reset />} />
+            <Route
+              path="/espacios"
+              element={
+                <ProtectedRoute ownerOnly requireWorkspace={false}>
+                  <OwnerSpaces />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/plataforma"
+              element={
+                <ProtectedRoute superOnly requireWorkspace={false}>
+                  <PlatformPage />
+                </ProtectedRoute>
+              }
+            />
             <Route
               path="/kanban"
               element={
@@ -43,7 +92,6 @@ export const App = () => {
                 </ProtectedRoute>
               }
             />
-
             <Route
               path="/backlog"
               element={
@@ -52,7 +100,6 @@ export const App = () => {
                 </ProtectedRoute>
               }
             />
-
             <Route
               path="/sitemaps"
               element={
@@ -61,7 +108,6 @@ export const App = () => {
                 </ProtectedRoute>
               }
             />
-
             <Route
               path="/sitemap"
               element={
@@ -70,32 +116,37 @@ export const App = () => {
                 </ProtectedRoute>
               }
             />
-
             <Route
               path="/kpis"
               element={
-                <ProtectedRoute adminOnly={true}>
+                <ProtectedRoute adminOnly>
                   <KpiDashboard />
                 </ProtectedRoute>
               }
             />
-
             <Route
               path="/attendance"
               element={
-                <ProtectedRoute adminOnly={true}>
+                <ProtectedRoute adminOnly>
                   <AttendanceDashboard />
                 </ProtectedRoute>
               }
             />
-
-            <Route path="*" element={<Navigate to="/kanban" replace />} />
+            <Route
+              path="*"
+              element={
+                <div className="workspace-empty">
+                  <h1>No encontramos esta página.</h1>
+                  <Link className="btn btn-primary" to="/">
+                    Volver al inicio
+                  </Link>
+                </div>
+              }
+            />
           </Routes>
         </AppLayout>
       </BrowserRouter>
-          </WorkspaceProvider>
-    </AuthProvider>
-  );
-};
-
+    </WorkspaceProvider>
+  </AuthProvider>
+);
 export default App;
