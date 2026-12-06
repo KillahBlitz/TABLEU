@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { addMonths, basePriceCents, BillingError, normalizeCouponCode, priceCents, quotePlan, validateCouponInput } from '../../src/services/billingPricing.js';
-import { billingHandler } from '../../src/controllers/billingController.js';
-import { checkoutPayerEmail, createMercadoPagoClient, paymentConfiguration, validateCheckoutUrl, validateWebhookSignature } from '../../src/services/mercadoPago.js';
+import { billingHandler, webhook } from '../../src/controllers/billingController.js';
+import BillingWebhook from '../../src/models/BillingWebhook.js';
+import { checkoutPayerEmail, createMercadoPagoClient, paymentConfiguration, validateCheckoutUrl, validateWebhookSignature, verifyPaymentEnvironment } from '../../src/services/mercadoPago.js';
 
 test('monthly loyalty prices and annual recurrence are computed exclusively in cents', () => {
   assert.deepEqual([0, 1, 2, 3, 4, 48].map(cycle => basePriceCents('monthly', cycle)), [15000, 13000, 11000, 10000, 10000, 10000]);
@@ -64,6 +65,63 @@ test('Mercado Pago client uses the fixed API origin, private auth and an idempot
   assert.equal(calls[0][0], 'https://api.mercadopago.com/preapproval');
   assert.equal(calls[0][1].headers['X-Idempotency-Key'], 'unique-id');
   assert.equal(calls[0][1].redirect, 'error');
+  await client.user(100);
+  assert.equal(calls[1][0], 'https://api.mercadopago.com/users/100');
+  assert.equal(calls[1][1].headers.Authorization, 'Bearer test-only');
+  assert.equal(calls[1][1].method, 'GET');
+});
+test('live-mode test-account payments require provider-verified sellers and cannot activate production', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const testSeller = { id: 100, tags: ['test_user'], user_type: 'normal' };
+  const realSeller = { id: 100, tags: ['normal'], user_type: 'normal' };
+  const payment = { live_mode: true, collector_id: 100 };
+  assert.equal(await verifyPaymentEnvironment('sandbox', { ...payment, live_mode: false }, () => assert.fail('No lookup needed')), 'sandbox');
+  assert.equal(await verifyPaymentEnvironment('sandbox', payment, async () => testSeller), 'test_account');
+  assert.equal(await verifyPaymentEnvironment('production', payment, async () => realSeller), 'production');
+  for (const [environment, value, seller] of [
+    ['sandbox', payment, realSeller], ['production', payment, testSeller],
+    ['sandbox', payment, { ...testSeller, id: 101 }],
+    ['sandbox', payment, { id: 100, user_type: 'normal', nickname: 'TESTUSER123' }],
+    ['production', payment, { id: 100 }], ['sandbox', payment, { ...testSeller, tags: 'test_user' }],
+    ['production', { ...payment, live_mode: false }, realSeller],
+    ['sandbox', { ...payment, live_mode: undefined }, testSeller],
+    ['sandbox', { ...payment, live_mode: 'true' }, testSeller]
+  ]) {
+    await assert.rejects(verifyPaymentEnvironment(environment, value, async () => seller), error => error.code === 'PAYMENT_MISMATCH');
+  }
+  await assert.rejects(verifyPaymentEnvironment('sandbox', payment, async () => {
+    throw new BillingError('Unavailable', 502, 'PROVIDER_503');
+  }), error => error.code === 'PROVIDER_503');
+});
+
+test('signed sandbox live-mode events are queued for verification, while invalid signatures and production test events are rejected', async t => {
+  const writes = t.mock.method(BillingWebhook, 'updateOne', async () => ({}));
+  const values = { MP_ENABLED: 'true', MP_ENVIRONMENT: 'sandbox', MP_ACCESS_TOKEN: 'test-only', MP_WEBHOOK_SECRET: 'test-webhook-secret', APP_ORIGIN: 'https://tableu.example.test' };
+  const previous = Object.fromEntries(Object.keys(values).map(key => [key, process.env[key]]));
+  Object.assign(process.env, values);
+  try {
+    const dataId = '123456', requestId = 'request-test-account', ts = String(Math.floor(Date.now() / 1000));
+    const signature = 'ts=' + ts + ',v1=' + createHmac('sha256', values.MP_WEBHOOK_SECRET).update(`id:${dataId};request-id:${requestId};ts:${ts};`).digest('hex');
+    const call = async (environment, liveMode, signed = true) => {
+      process.env.MP_ENVIRONMENT = environment;
+      let status;
+      await webhook({ query: { 'data.id': dataId }, body: { type: 'payment', live_mode: liveMode, data: { id: dataId } },
+        get: name => name === 'x-request-id' ? requestId : signed ? signature : 'invalid' }, {
+        status(value) { status = value; return this; }, json() {}, sendStatus(value) { status = value; }
+      }, error => { throw error; });
+      return status;
+    };
+    assert.equal(await call('sandbox', true), 200);
+    assert.equal(writes.mock.calls.length, 1);
+    assert.deepEqual(writes.mock.calls[0].arguments[1].$setOnInsert.state, 'pending');
+    assert.equal(await call('sandbox', true, false), 401);
+    assert.equal(await call('production', false), 400);
+    assert.equal(writes.mock.calls.length, 1, 'Rejected events never enter the confirmation queue');
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
 });
 test('test buyer overrides apply only in sandbox and never change the production buyer', () => {
   const env = { MP_ENVIRONMENT: 'sandbox', MP_TEST_PAYER_EMAIL: ' test-buyer@testuser.com ' };

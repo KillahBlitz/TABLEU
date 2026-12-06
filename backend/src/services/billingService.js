@@ -6,7 +6,7 @@ import Workspace from '../models/Workspace.js';
 import BillingWebhook from '../models/BillingWebhook.js';
 import { getIO } from '../socket.js';
 import { addMonths, assertPlan, BillingError, normalizeCouponCode, priceCents, quotePlan } from './billingPricing.js';
-import { assertPaymentsAvailable, checkoutPayerEmail, createMercadoPagoClient, paymentConfiguration, validateCheckoutUrl } from './mercadoPago.js';
+import { assertPaymentsAvailable, checkoutPayerEmail, createMercadoPagoClient, paymentConfiguration, validateCheckoutUrl, verifyPaymentEnvironment } from './mercadoPago.js';
 import { purgeWorkspace, workspaceVisible } from './workspaceLifecycle.js';
 
 const asDate = value => { const date = new Date(value); return Number.isFinite(date.getTime()) ? date : null; };
@@ -293,6 +293,13 @@ export function createBillingService({ client = createMercadoPagoClient(), now =
     assertRemote(subscription, remote);
     if (subscription.environment !== client.config.environment) throw new BillingError('La cuenta de pagos no corresponde al entorno.', 503, 'PAYMENT_ENVIRONMENT');
     if (!subscription.providerId) await attachRemote(subscription, remote);
+    const legacyTestReview = subscription.environment === 'sandbox' && subscription.status === 'review' &&
+      subscription.lastError === 'PAYMENT_MISMATCH' && subscription.desiredStatus === 'paused' &&
+      !subscription.paidCycles && !subscription.payments.length && !subscription.resumeAt &&
+      !subscription.removalRequestedAt && !subscription.removedAt && !subscription.renewalOf && !subscription.workspaceActivatedAt;
+    let sellerAccount, verifiedTestAccountPayment = false;
+    // One lookup per reconciliation; do not retain account profiles between runs.
+    const loadSeller = async () => sellerAccount ||= await client.user(subscription.providerCollectorId);
     const invoices = await client.invoices(remote.id, () => subscription.$locals.billingLease.guard());
     invoices.sort((a, b) => new Date(a.debit_date || a.date_created) - new Date(b.debit_date || b.date_created) || String(a.id).localeCompare(String(b.id)));
     for (const invoice of invoices) {
@@ -310,12 +317,13 @@ export function createBillingService({ client = createMercadoPagoClient(), now =
       if (existing && !invoiceChanged && recentlyVerified && String(forcePaymentId) !== existing.paymentId) continue;
       const payment = await client.payment(invoice.payment.id);
       if (String(payment.id) !== String(invoice.payment.id) || payment.currency_id !== 'MXN' ||
-          payment.live_mode !== (subscription.environment === 'production') ||
           String(payment.collector_id) !== subscription.providerCollectorId ||
           (subscription.providerPayerId && String(payment.payer?.id) !== subscription.providerPayerId) ||
+          (remote.payer_id && String(payment.payer?.id) !== String(remote.payer_id)) ||
           (payment.external_reference != null && String(payment.external_reference) !== String(subscription._id))) {
         throw new BillingError('El pago no corresponde a esta suscripción o entorno.', 502, 'PAYMENT_MISMATCH');
       }
+      const paymentEnvironment = await verifyPaymentEnvironment(subscription.environment, payment, loadSeller);
       const effectivePaymentStatus = payment.status === 'approved' && Number(payment.transaction_amount_refunded || 0) >= Number(payment.transaction_amount) ? 'refunded' : payment.status;
       const updatedAt = asDate(payment.date_last_updated) || now();
       if (existing && existing.providerUpdatedAt > updatedAt) continue;
@@ -346,6 +354,7 @@ export function createBillingService({ client = createMercadoPagoClient(), now =
       subscription.payments.push({ invoiceId: String(invoice.id), paymentId: String(payment.id), cycle, anchorDay,
         amountCents: expected, status: effectivePaymentStatus, paidAt, periodStart,
         periodEnd: addMonths(periodStart, subscription.plan === 'annual' ? 12 : 1, anchorDay), providerUpdatedAt: updatedAt, verifiedAt: now() });
+      if (paymentEnvironment === 'test_account') verifiedTestAccountPayment = true;
     }
     subscription.paidCycles = subscription.payments.length;
     const validPeriods = subscription.payments.filter(payment => payment.status === 'approved');
@@ -360,6 +369,12 @@ export function createBillingService({ client = createMercadoPagoClient(), now =
         (workspace && (workspace.deleting || workspace.status === 'closed' || workspace.accessType === 'free' || (!currentSubscription && !renewalCandidate)))) subscription.desiredStatus = 'canceled';
     if (workspace?.status === 'suspended' && subscription.desiredStatus !== 'canceled') subscription.desiredStatus = 'paused';
     if (remote.status === 'pending' && subscription.checkoutExpiresAt <= now()) subscription.desiredStatus = 'canceled';
+    if (legacyTestReview && verifiedTestAccountPayment && !workspace && subscription.paidUntil > now() &&
+        subscription.desiredStatus === 'paused' && remote.status === 'paused') {
+      // Recover the first payment blocked by the old live_mode check. Resuming
+      // now could debit again, so retain the pause until the verified period ends.
+      subscription.resumeAt = subscription.paidUntil;
+    }
     if (subscription.resumeAt && subscription.resumeAt <= now() && workspace?.status === 'active' && subscription.desiredStatus === 'paused') {
       subscription.desiredStatus = 'authorized';
       subscription.resumeAt = undefined;

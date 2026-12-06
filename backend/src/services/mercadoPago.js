@@ -20,6 +20,25 @@ export function checkoutPayerEmail(config, accountEmail) {
 export function assertPaymentsAvailable(config = paymentConfiguration()) {
   if (!config.available) throw new BillingError('Las suscripciones todavía no están habilitadas. Inténtalo más tarde.', 503, 'PAYMENTS_UNAVAILABLE');
 }
+export async function verifyPaymentEnvironment(environment, payment, loadSeller) {
+  const reject = reason => {
+    console.warn('TABLEU payment validation:', reason);
+    throw new BillingError('El pago no corresponde al entorno de esta suscripción.', 502, 'PAYMENT_MISMATCH');
+  };
+  if (!['sandbox', 'production'].includes(environment) || typeof payment.live_mode !== 'boolean') reject('INVALID_PAYMENT_MODE');
+  if (environment === 'sandbox' && payment.live_mode === false) return 'sandbox';
+  if (payment.live_mode !== true) reject('PRODUCTION_PAYMENT_REQUIRED');
+
+  // Test-account subscriptions can report live_mode=true. Verify the collector
+  // through the authenticated provider API, never from browser or webhook data.
+  const seller = await loadSeller();
+  if (!payment.collector_id || String(seller?.id) !== String(payment.collector_id)) reject('SELLER_ACCOUNT_MISMATCH');
+  if (!Array.isArray(seller.tags)) reject('SELLER_CLASSIFICATION_MISSING');
+  const testSeller = seller.tags.includes('test_user');
+  if (environment === 'sandbox' && !testSeller) reject('TEST_SELLER_REQUIRED');
+  if (environment === 'production' && testSeller) reject('PRODUCTION_SELLER_REQUIRED');
+  return testSeller ? 'test_account' : 'production';
+}
 export function validateCheckoutUrl(value) {
   let url;
   try { url = new URL(value); } catch { throw new BillingError('Mercado Pago no devolvió un enlace de pago válido.', 502, 'PROVIDER_RESPONSE'); }
@@ -104,6 +123,7 @@ export function createMercadoPagoClient({ fetchImpl = globalThis.fetch, config =
     get: value => request('/preapproval/' + id(value), { operation: 'GET_SUBSCRIPTION' }),
     update: (value, body, key) => request('/preapproval/' + id(value), { method: 'PUT', body, idempotencyKey: key, operation: 'UPDATE_SUBSCRIPTION' }),
     payment: value => request('/v1/payments/' + id(value), { operation: 'GET_PAYMENT' }),
+    user: value => request('/users/' + id(value), { operation: 'GET_USER' }),
     invoice: value => request('/authorized_payments/' + id(value), { operation: 'GET_INVOICE' }),
     findByReference: reference => request('/preapproval/search?external_reference=' + id(reference), { operation: 'SEARCH_SUBSCRIPTIONS' }),
     async invoices(preapprovalId, beforePage = async () => {}) {

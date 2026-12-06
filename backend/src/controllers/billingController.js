@@ -80,7 +80,9 @@ export const webhook = billingHandler(async (req, res) => {
       String(req.body?.data?.id) !== dataId) return res.status(401).json({ message: 'Firma no válida.' });
   const topic = req.body.type;
   if (!['payment', 'subscription_preapproval', 'subscription_authorized_payment'].includes(topic)) return res.sendStatus(200);
-  if (typeof req.body.live_mode === 'boolean' && req.body.live_mode !== (config.environment === 'production')) {
+  // A signed test-account event can have live_mode=true. Queue it for full
+  // provider verification; receiving an event never grants paid access itself.
+  if (config.environment === 'production' && req.body.live_mode === false) {
     return res.status(400).json({ message: 'Entorno no válido.' });
   }
   const eventKey = createHash('sha256').update(`${topic}:${dataId}:${req.get('x-request-id')}`).digest('hex');

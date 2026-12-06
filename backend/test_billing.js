@@ -20,6 +20,7 @@ let instant = new Date('2027-01-05T12:00:00Z');
 const now = () => new Date(instant);
 const remotes = new Map(), invoices = new Map(), payments = new Map();
 let createCount = 0, paymentReads = 0, amountUpdates = [], providerUpdates = [], failNextUpdate = false, failCreateResponse = false;
+let sellerProfile = { id: 100, tags: ['normal'] }, sellerReads = 0;
 const clone = value => structuredClone(value);
 const client = {
   config,
@@ -47,6 +48,7 @@ const client = {
   async findByReference(ref) { return { results: [...remotes.values()].filter(item => item.external_reference === ref).map(clone) }; },
   async invoices(id) { return clone(invoices.get(id)); },
   async payment(id) { paymentReads++; return clone(payments.get(String(id))); },
+  async user(id) { assert.equal(String(id), '100'); sellerReads++; return clone(sellerProfile); },
   async invoice(id) { return clone([...invoices.values()].flat().find(item => String(item.id) === String(id))); }
 };
 const billing = createBillingService({ client, now });
@@ -203,6 +205,65 @@ try {
   await addPayment(wrongEnvironment, { amount: 150, date: instant, liveMode: true });
   await assert.rejects(billing.reconcile(wrongEnvironment._id), error => error.code === 'PAYMENT_MISMATCH');
   assert.equal(await Workspace.findById(wrongEnvironment.workspaceId), null, 'Production payments never provision sandbox workspaces');
+
+  // Reproduce a test-account charge rejected by the former live_mode check.
+  const testOwner = await User.create({ name: 'Test-account owner', email: 'test-account-owner@example.test', password: randomBytes(24).toString('hex'), role: 'owner' });
+  let recoveryInstant = new Date(instant);
+  const recoveryBilling = createBillingService({ client, now: () => new Date(recoveryInstant) });
+  sellerProfile = { id: 100, tags: ['test_user'], user_type: 'normal' };
+  const recoveryPurchase = await recoveryBilling.checkout(testOwner, { name: 'Paid test account', plan: 'monthly', requestId: randomUUID() });
+  let recovery = await Subscription.findById(recoveryPurchase.subscription._id);
+  remotes.get(recovery.providerId).status = 'paused';
+  await Subscription.updateOne({ _id: recovery._id }, { $set: { status: 'review', lastError: 'PAYMENT_MISMATCH', desiredStatus: 'paused' } });
+  const recoveredPayment = await addPayment(recovery, { amount: 150, date: recoveryInstant, liveMode: true });
+  const updatesBeforeRecovery = providerUpdates.length, createsBeforeRecovery = createCount;
+  await recoveryBilling.reconcile(recovery._id);
+  recovery = await Subscription.findById(recovery._id);
+  assert.equal(recovery.paidCycles, 1);
+  assert.equal(recovery.lastError, undefined);
+  assert.deepEqual(recovery.resumeAt, recovery.paidUntil);
+  assert.equal((await Workspace.findById(recovery.workspaceId)).status, 'active');
+  assert.equal((await serializeSubscription(recovery)).purchasePending, false);
+  assert.equal((await serializeSubscription(recovery)).canContinuePayment, false);
+  assert.equal(providerUpdates.length, updatesBeforeRecovery, 'Recovering an approved payment never resumes or charges the paused mandate immediately');
+  assert.equal(createCount, createsBeforeRecovery, 'Recovery reuses the existing purchase and mandate');
+  await processBillingWebhook({ topic: 'payment', resourceId: recoveredPayment.id }, recoveryBilling, client);
+  assert.equal((await Subscription.findById(recovery._id)).paidCycles, 1, 'A repeated test-account event cannot grant a second month');
+  assert.equal(providerUpdates.length, updatesBeforeRecovery);
+  recoveryInstant = new Date(recovery.paidUntil);
+  await recoveryBilling.reconcile(recovery._id);
+  assert.deepEqual(providerUpdates.slice(updatesBeforeRecovery), [{ auto_recurring: { transaction_amount: 130, currency_id: 'MXN' } }, { status: 'authorized' }], 'Renewal waits for paid expiry and sets $130 before any potential debit');
+  assert.equal((await Subscription.findById(recovery._id)).resumeAt, undefined);
+  await addPayment(recovery, { amount: 130, date: recoveryInstant, liveMode: true });
+  const readsBeforeRenewal = sellerReads;
+  await recoveryBilling.reconcile(recovery._id);
+  assert.equal(sellerReads, readsBeforeRenewal + 1, 'A reconciliation reuses its provider-verified seller profile');
+  assert.equal((await Subscription.findById(recovery._id)).paidCycles, 2);
+  assert.equal(remotes.get(recovery.providerId).auto_recurring.transaction_amount, 110);
+
+  for (const state of ['manual-pause', 'suspended', 'cancelled']) {
+    const input = await billing.checkout(testOwner, { name: state, plan: 'monthly', requestId: randomUUID() });
+    const guarded = await Subscription.findById(input.subscription._id);
+    await addPayment(guarded, { amount: 150, date: instant, liveMode: true });
+    if (state === 'manual-pause') await billing.setStatus(guarded._id, 'paused');
+    else {
+      await Subscription.updateOne({ _id: guarded._id }, { $set: { status: 'review', lastError: 'PAYMENT_MISMATCH', desiredStatus: 'paused' } });
+      remotes.get(guarded.providerId).status = state === 'cancelled' ? 'canceled' : 'paused';
+      if (state === 'suspended') await Workspace.create({ _id: guarded.workspaceId, name: state, ownerId: testOwner._id, members: [testOwner._id], accessType: 'subscription', status: 'suspended', billingSubscriptionId: guarded._id });
+    }
+    await billing.reconcile(guarded._id);
+    assert.equal((await Subscription.findById(guarded._id)).resumeAt, undefined, 'Recovery must preserve ' + state);
+    assert.equal(remotes.get(guarded.providerId).status, state === 'cancelled' ? 'canceled' : 'paused');
+    if (state === 'suspended') assert.equal((await Workspace.findById(guarded.workspaceId)).status, 'suspended');
+  }
+
+  const forgedPurchase = await billing.checkout(testOwner, { name: 'Wrong payer', plan: 'monthly', requestId: randomUUID() });
+  const forged = await Subscription.findById(forgedPurchase.subscription._id);
+  const forgedPayment = await addPayment(forged, { amount: 150, date: instant, liveMode: true });
+  payments.get(forgedPayment.id).payer.id = 201;
+  await assert.rejects(billing.reconcile(forged._id), error => error.code === 'PAYMENT_MISMATCH');
+  assert.equal(await Workspace.findById(forged.workspaceId), null, 'A test seller does not bypass buyer verification');
+  sellerProfile = { id: 100, tags: ['normal'] };
 
   const latePurchase = await billing.checkout(owner, { name: 'Delayed notification', plan: 'monthly', requestId: randomUUID() });
   const late = await Subscription.findById(latePurchase.subscription._id);
